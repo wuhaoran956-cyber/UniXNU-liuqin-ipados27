@@ -34,7 +34,7 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
@@ -113,13 +113,66 @@ jobs:
 
       - name: Install host tools
         run: |
-          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          if ! command -v unifdef >/dev/null; then
-            brew install unifdef
-            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          if [ "$(uname -m)" = "x86_64" ]; then
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            brew install dtc nasm bison blacktop/tap/ipsw mtools
+            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+            if ! command -v unifdef >/dev/null; then
+              brew install unifdef
+              echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+            fi
+
+            echo "Installing prebuilt LLVM 19.1.7 macOS-X64 (includes clang, lld, llvm-nm, llvm-objcopy)..."
+            mkdir -p /usr/local/opt/llvm
+            curl -fSL --retry 3 https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz -o /tmp/llvm.tar.xz
+            tar -xJf /tmp/llvm.tar.xz -C /usr/local/opt/llvm --strip-components=1
+            rm -f /tmp/llvm.tar.xz
+            ln -sfn /usr/local/opt/llvm /usr/local/opt/lld
+            echo "/usr/local/opt/llvm/bin" >> "$GITHUB_PATH"
+
+            echo "Installing prebuilt glslang 16.7.0 universal..."
+            mkdir -p /usr/local/opt/glslang
+            curl -fSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang.tgz
+            tar -xzf /tmp/glslang.tgz -C /usr/local/opt/glslang
+            rm -f /tmp/glslang.tgz
+            GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang -name glslangValidator -type f | head -1)")
+            echo "$GLSLANG_BIN" >> "$GITHUB_PATH"
+
+            echo "Installing LunarG Vulkan SDK (shaderc glslc + spirv-tools)..."
+            curl -fSL --retry 3 -A "Mozilla/5.0" https://sdk.lunarg.com/sdk/download/latest/mac/vulkan-sdk.tar.xz -o /tmp/vulkansdk.tar.xz
+            mkdir -p /tmp/vk_extract
+            tar -xJf /tmp/vulkansdk.tar.xz -C /tmp/vk_extract
+            rm -f /tmp/vulkansdk.tar.xz
+            VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "InstallVulkan*.app" | head -1)
+            if [ -n "$VK_APP" ]; then
+              VK_BIN=$(find "$VK_APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -1)
+              "$VK_BIN" --root /usr/local/opt/vulkansdk --accept-licenses --default-answer --confirm-command install || true
+              rm -rf /tmp/vk_extract
+              VK_ROOT=/usr/local/opt/vulkansdk
+            else
+              mv /tmp/vk_extract /usr/local/opt/vulkansdk
+              VK_ROOT=/usr/local/opt/vulkansdk
+            fi
+            GLSLC_BIN=$(dirname "$(find "$VK_ROOT" -name glslc -type f 2>/dev/null | head -1)" 2>/dev/null || true)
+            if [ -n "$GLSLC_BIN" ] && [ "$GLSLC_BIN" != "." ]; then
+              echo "$GLSLC_BIN" >> "$GITHUB_PATH"
+              VK_MAC=$(dirname "$GLSLC_BIN")
+              if [ -d "$VK_MAC/lib/pkgconfig" ]; then
+                echo "PKG_CONFIG_PATH=$VK_MAC/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+              fi
+            else
+              echo "VulkanSDK glslc not found, falling back to brew spirv-tools & shaderc..."
+              brew install spirv-tools shaderc
+            fi
+          else
+            brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
+            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+            if ! command -v unifdef >/dev/null; then
+              brew install unifdef
+              echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+            fi
           fi
 
       - name: Restore cached Turnip/Metal/AppSync runtime
@@ -151,6 +204,9 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           python3 --version
+          for t in clang llvm-nm llvm-objcopy ld.lld mformat mcopy dtc nasm bison glslangValidator glslc spirv-as ipsw unifdef; do
+            printf '%-16s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
+          done
           df -h "$GITHUB_WORKSPACE"
 
       - name: Resolve configuration and fetch sources
