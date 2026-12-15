@@ -276,6 +276,7 @@ jobs:
         run: |
           ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
           ./unixnu fetch -D ../device
+          python3 -c 'import base64; exec(base64.b64decode("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmNudCA9IDAKZm9yIHJvb3RfZGlyIGluIChQYXRoKCcuJyksIFBhdGgoJy4uL2RldmljZScpKToKICAgIGZvciBmIGluIHJvb3RfZGlyLnJnbG9iKCcqJyk6CiAgICAgICAgaWYgJy5naXQnIGluIGYucGFydHMgb3IgJ3JlZmVyJyBpbiBmLnBhcnRzIG9yICcuY2FjaGUnIGluIGYucGFydHMgb3IgJ291dCcgaW4gZi5wYXJ0cyBvciBub3QgZi5pc19maWxlKCk6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgaWYgZi5zdWZmaXggaW4gKCcucHknLCAnLnNoJywgJy5taycsICcudG9tbCcsICcudHh0JywgJy5jb25maWcnKSBvciAnTWFrZWZpbGUnIGluIGYubmFtZToKICAgICAgICAgICAgdHJ5OgogICAgICAgICAgICAgICAgdHh0ID0gZi5yZWFkX3RleHQoKQogICAgICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgaWYgJy1Xbm8tdW5uZWNlc3NhcnktdmlydHVhbC1zcGVjaWZpZXInIGluIHR4dDoKICAgICAgICAgICAgICAgIGYud3JpdGVfdGV4dCh0eHQucmVwbGFjZSgnLVduby11bm5lY2Vzc2FyeS12aXJ0dWFsLXNwZWNpZmllcicsICctV25vLXVua25vd24td2FybmluZy1vcHRpb24nKSkKICAgICAgICAgICAgICAgIHByaW50KCdQYXRjaGVkIHdhcm5pbmcgZmxhZyBpbjonLCBmKQogICAgICAgICAgICAgICAgY250ICs9IDEKcHJpbnQoZidUb3RhbCBmaWxlcyBwYXRjaGVkIGZvciB3YXJuaW5nIGZsYWc6IHtjbnR9JykK").decode())'
           ./unixnu status --json -D ../device | tee "$RUNNER_TEMP/status.json"
 
       - name: Restore cached Data seed
