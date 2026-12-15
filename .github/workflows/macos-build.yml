@@ -82,28 +82,23 @@ jobs:
           p = Path('scripts/build-xnu-4k-baseline.sh')
           txt = p.read_text()
 
-          # 1. Diagnose compiler macros and ensure OS_ATOMIC_USE_LLSC=0 on arm64e / +lse in .cache/xnu-work
           anchor1 = 'export XNU_AVAILABILITY_PL=$ROOT/.cache/fakeroot/usr/local/libexec/availability.pl'
           inject1 = (
               'echo "== diag: clang arm64 macros =="\n'
               'xcrun -sdk iphoneos clang -arch "$XNU_ARCH_STRING" -miphoneos-version-min="$IOS_VERSION" -dM -E - < /dev/null | grep -E "ARM_ARCH|ATOMICS|arm64" || true\n'
-              'python3 -c "from pathlib import Path; ap = Path('.cache/xnu-work/libkern/os/atomic_private.h'); s = ap.read_text(); '
-              'old = '#if defined(__arm64__) && defined(__ARM_ARCH_8_2__)'; '
-              'new = '#if defined(__arm64__) && (defined(__ARM_ARCH_8_2__) || defined(__ARM_FEATURE_ATOMICS) || defined(__arm64e__))'; '
-              '(ap.write_text(s.replace(old, new, 1)), print('Patched atomic_private.h for arm64e/LSE CAS')) if old in s else print('atomic_private.h already patched')"\n'
+              'python3 -c \'import base64; exec(base64.b64decode("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmFwID0gUGF0aCgnLmNhY2hlL3hudS13b3JrL2xpYmtlcm4vb3MvYXRvbWljX3ByaXZhdGUuaCcpCnMgPSBhcC5yZWFkX3RleHQoKQpvbGQgPSAnI2lmIGRlZmluZWQoX19hcm02NF9fKSAmJiBkZWZpbmVkKF9fQVJNX0FSQ0hfOF8yX18pJwpuZXcgPSAnI2lmIGRlZmluZWQoX19hcm02NF9fKSAmJiAoZGVmaW5lZChfX0FSTV9BUkNIXzhfMl9fKSB8fCBkZWZpbmVkKF9fQVJNX0ZFQVRVUkVfQVRPTUlDUykgfHwgZGVmaW5lZChfX2FybTY0ZV9fKSknCmlmIG9sZCBpbiBzOgogICAgYXAud3JpdGVfdGV4dChzLnJlcGxhY2Uob2xkLCBuZXcsIDEpKQogICAgcHJpbnQoJ1BhdGNoZWQgYXRvbWljX3ByaXZhdGUuaCBmb3IgYXJtNjRlL0xTRSBDQVMnKQplbHNlOgogICAgcHJpbnQoJ2F0b21pY19wcml2YXRlLmggYWxyZWFkeSBwYXRjaGVkIG9yIG5vdCBtYXRjaGVkJykK").decode())\'\n'
               + anchor1
           )
           assert txt.count(anchor1) == 1
           txt = txt.replace(anchor1, inject1, 1)
 
-          # 2. Ensure sched_clutch.o gets -march=armv8.2-a -D__ARM_ARCH_8_2__=1
-          new_sc = 'EXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a -D__ARM_ARCH_8_2__=1")'
           target = 'EXTRA_MAKE_ARGS+=("KernelConfigTables.cpo_CFLAGS_ADD=$PERSONALITY_CFLAGS")'
+          new_sc = 'EXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a -D__ARM_ARCH_8_2__=1")'
           assert txt.count(target) == 1
           txt = txt.replace(target, target + '\n' + new_sc, 1)
 
           p.write_text(txt)
-          print("Patched build-xnu-4k-baseline.sh successfully")
+          print('Patched build-xnu-4k-baseline.sh successfully')
           PY
       - name: Check out UniXNU/uefi-sheng
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
