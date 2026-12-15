@@ -164,7 +164,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: UniXNU/build/liuqin-data.dbr
-          key: liuqin-data-seed-v2-440g-24A446
+          key: liuqin-data-seed-v2-195g-24A446
 
       - name: Prepare Data seed (--skip-setup)
         id: data
@@ -174,10 +174,10 @@ jobs:
             os_image=$(./unixnu ipsw fetch OS -D ../device | tail -1)
             python3 ../device/scripts/build-liuqin-data-seed.py \
               --unixnu . --os-image "$os_image" \
-              --output build/liuqin-data.dbr --gib 440 --build 24A446 --skip-setup
+              --output build/liuqin-data.dbr --gib 195 --build 24A446 --skip-setup
           else
             python3 ../device/scripts/build-liuqin-data-seed.py \
-              --unixnu . --output build/liuqin-data.dbr --gib 440 --build 24A446 \
+              --unixnu . --output build/liuqin-data.dbr --gib 195 --build 24A446 \
               --skip-setup --if-missing
           fi
 
@@ -207,7 +207,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: UniXNU/build/liuqin-data.dbr
-          key: liuqin-data-seed-v2-440g-24A446
+          key: liuqin-data-seed-v2-195g-24A446
 
       - name: Build liuqin.dtb
         id: dtb
