@@ -77,6 +77,16 @@ jobs:
             echo "Applying $(basename "$patch")"
             git apply "$patch"
           done
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/build-xnu-4k-baseline.sh')
+          txt = p.read_text()
+          target = 'EXTRA_MAKE_ARGS+=("KernelConfigTables.cpo_CFLAGS_ADD=$PERSONALITY_CFLAGS")'
+          add = target + '\nEXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a")'
+          assert txt.count(target) == 1
+          p.write_text(txt.replace(target, add, 1))
+          print("Patched build-xnu-4k-baseline.sh: sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a")
+          PY
 
       - name: Check out UniXNU/uefi-sheng
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
@@ -141,16 +151,27 @@ jobs:
               rm -f /tmp/llvm.tar.xz
             fi
             ln -sfn /usr/local/opt/llvm /usr/local/opt/lld
-            echo "/usr/local/opt/llvm/bin" >> "$GITHUB_PATH"
+            # Keep LLVM clang off PATH so XNU uses Xcode Apple Clang, while exposing binutils + lld
+            mkdir -p /usr/local/opt/llvm-tools/bin
+            for tool in ld.lld lld llvm-nm llvm-objcopy llvm-ar llvm-strip llvm-ranlib; do
+              if [ -e "/usr/local/opt/llvm/bin/$tool" ]; then
+                ln -sfn "/usr/local/opt/llvm/bin/$tool" "/usr/local/opt/llvm-tools/bin/$tool"
+              fi
+            done
+            echo "/usr/local/opt/llvm-tools/bin" >> "$GITHUB_PATH"
 
-            if [ -z "$(find /usr/local/opt/glslang -name glslangValidator -type f 2>/dev/null | head -1)" ]; then
+            GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang \( -name glslangValidator -o -name glslang \) -type f 2>/dev/null | head -1)" 2>/dev/null || true)
+            if [ -z "$GLSLANG_BIN" ] || [ "$GLSLANG_BIN" = "." ]; then
               echo "Installing prebuilt glslang 16.7.0 universal..."
               mkdir -p /usr/local/opt/glslang
               curl -fSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang.tgz
               tar -xzf /tmp/glslang.tgz -C /usr/local/opt/glslang
               rm -f /tmp/glslang.tgz
+              GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang \( -name glslangValidator -o -name glslang \) -type f | head -1)")
             fi
-            GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang -name glslangValidator -type f | head -1)")
+            if [ -e "$GLSLANG_BIN/glslang" ] && [ ! -e "$GLSLANG_BIN/glslangValidator" ]; then
+              ln -sfn "$GLSLANG_BIN/glslang" "$GLSLANG_BIN/glslangValidator"
+            fi
             echo "$GLSLANG_BIN" >> "$GITHUB_PATH"
 
             if [ ! -x /usr/local/opt/shader-tools/bin/glslc ] || [ ! -x /usr/local/opt/shader-tools/bin/spirv-val ]; then
@@ -168,13 +189,9 @@ jobs:
                 -DENABLE_GLSLANG_BINARIES=OFF
               GLSLC_TARGET=$(ninja -C /tmp/shaderc/build -t targets | awk -F: '/^(glslc_exe):/ {print $1; exit}')
               if [ -z "$GLSLC_TARGET" ]; then GLSLC_TARGET="glslc_exe"; fi
-              echo "Building shaderc executable target: $GLSLC_TARGET"
               ninja -C /tmp/shaderc/build -j"$(sysctl -n hw.ncpu)" "$GLSLC_TARGET"
               mkdir -p /usr/local/opt/shader-tools/bin
-              GLSLC_BIN=$(find /tmp/shaderc/build -name glslc -type f -perm +111 | head -1)
-              echo "Found glslc binary: $GLSLC_BIN"
-              cp "$GLSLC_BIN" /usr/local/opt/shader-tools/bin/glslc
-
+              cp "$(find /tmp/shaderc/build -name glslc -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/glslc
               cmake -S /tmp/shaderc/third_party/spirv-tools -B /tmp/spirv-build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DSPIRV_SKIP_TESTS=ON \
