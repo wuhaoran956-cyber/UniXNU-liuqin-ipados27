@@ -166,11 +166,14 @@ jobs:
                 -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
                 -DSPIRV_SKIP_TESTS=ON \
                 -DENABLE_GLSLANG_BINARIES=OFF
-              GLSLC_TARGET=$(ninja -C /tmp/shaderc/build -t targets | awk -F: '/^(glslc|glslc_exe):/ {print $1; exit}')
-              echo "Building shaderc target: $GLSLC_TARGET"
+              GLSLC_TARGET=$(ninja -C /tmp/shaderc/build -t targets | awk -F: '/^(glslc_exe):/ {print $1; exit}')
+              if [ -z "$GLSLC_TARGET" ]; then GLSLC_TARGET="glslc_exe"; fi
+              echo "Building shaderc executable target: $GLSLC_TARGET"
               ninja -C /tmp/shaderc/build -j"$(sysctl -n hw.ncpu)" "$GLSLC_TARGET"
               mkdir -p /usr/local/opt/shader-tools/bin
-              cp "$(find /tmp/shaderc/build -name glslc -type f | head -1)" /usr/local/opt/shader-tools/bin/glslc
+              GLSLC_BIN=$(find /tmp/shaderc/build -name glslc -type f -perm +111 | head -1)
+              echo "Found glslc binary: $GLSLC_BIN"
+              cp "$GLSLC_BIN" /usr/local/opt/shader-tools/bin/glslc
 
               cmake -S /tmp/shaderc/third_party/spirv-tools -B /tmp/spirv-build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
@@ -179,8 +182,8 @@ jobs:
                 -DSPIRV_WERROR=OFF \
                 -DSPIRV-Headers_SOURCE_DIR=/tmp/shaderc/third_party/spirv-headers
               ninja -C /tmp/spirv-build -j"$(sysctl -n hw.ncpu)" spirv-val spirv-as
-              cp "$(find /tmp/spirv-build -name spirv-val -type f | head -1)" /usr/local/opt/shader-tools/bin/spirv-val
-              cp "$(find /tmp/spirv-build -name spirv-as -type f | head -1)" /usr/local/opt/shader-tools/bin/spirv-as
+              cp "$(find /tmp/spirv-build -name spirv-val -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/spirv-val
+              cp "$(find /tmp/spirv-build -name spirv-as -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/spirv-as
               rm -rf /tmp/shaderc /tmp/spirv-build
             fi
             echo "/usr/local/opt/shader-tools/bin" >> "$GITHUB_PATH"
