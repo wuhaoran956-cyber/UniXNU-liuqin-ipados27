@@ -111,6 +111,17 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Restore Intel prebuilt tools cache
+        id: intel-tools-cache
+        if: runner.arch == 'X64'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/opt/llvm
+            /usr/local/opt/glslang
+            /usr/local/opt/shader-tools
+          key: liuqin-intel-host-tools-v1
+
       - name: Install host tools
         run: |
           if [ "$(uname -m)" = "x86_64" ]; then
@@ -122,48 +133,57 @@ jobs:
               echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
             fi
 
-            echo "Installing prebuilt LLVM 19.1.7 macOS-X64 (includes clang, lld, llvm-nm, llvm-objcopy)..."
-            mkdir -p /usr/local/opt/llvm
-            curl -fSL --retry 3 https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz -o /tmp/llvm.tar.xz
-            tar -xJf /tmp/llvm.tar.xz -C /usr/local/opt/llvm --strip-components=1
-            rm -f /tmp/llvm.tar.xz
+            if [ ! -x /usr/local/opt/llvm/bin/llvm-objcopy ]; then
+              echo "Installing prebuilt LLVM 19.1.7 macOS-X64..."
+              mkdir -p /usr/local/opt/llvm
+              curl -fSL --retry 3 https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz -o /tmp/llvm.tar.xz
+              tar -xJf /tmp/llvm.tar.xz -C /usr/local/opt/llvm --strip-components=1
+              rm -f /tmp/llvm.tar.xz
+            fi
             ln -sfn /usr/local/opt/llvm /usr/local/opt/lld
             echo "/usr/local/opt/llvm/bin" >> "$GITHUB_PATH"
 
-            echo "Installing prebuilt glslang 16.7.0 universal..."
-            mkdir -p /usr/local/opt/glslang
-            curl -fSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang.tgz
-            tar -xzf /tmp/glslang.tgz -C /usr/local/opt/glslang
-            rm -f /tmp/glslang.tgz
+            if [ -z "$(find /usr/local/opt/glslang -name glslangValidator -type f 2>/dev/null | head -1)" ]; then
+              echo "Installing prebuilt glslang 16.7.0 universal..."
+              mkdir -p /usr/local/opt/glslang
+              curl -fSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang.tgz
+              tar -xzf /tmp/glslang.tgz -C /usr/local/opt/glslang
+              rm -f /tmp/glslang.tgz
+            fi
             GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang -name glslangValidator -type f | head -1)")
             echo "$GLSLANG_BIN" >> "$GITHUB_PATH"
 
-            echo "Installing LunarG Vulkan SDK (shaderc glslc + spirv-tools)..."
-            curl -fSL --retry 3 -A "Mozilla/5.0" https://sdk.lunarg.com/sdk/download/latest/mac/vulkan-sdk.tar.xz -o /tmp/vulkansdk.tar.xz
-            mkdir -p /tmp/vk_extract
-            tar -xJf /tmp/vulkansdk.tar.xz -C /tmp/vk_extract
-            rm -f /tmp/vulkansdk.tar.xz
-            VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "InstallVulkan*.app" | head -1)
-            if [ -n "$VK_APP" ]; then
-              VK_BIN=$(find "$VK_APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -1)
-              "$VK_BIN" --root /usr/local/opt/vulkansdk --accept-licenses --default-answer --confirm-command install || true
-              rm -rf /tmp/vk_extract
-              VK_ROOT=/usr/local/opt/vulkansdk
-            else
-              mv /tmp/vk_extract /usr/local/opt/vulkansdk
-              VK_ROOT=/usr/local/opt/vulkansdk
+            if [ ! -x /usr/local/opt/shader-tools/bin/glslc ] || [ ! -x /usr/local/opt/shader-tools/bin/spirv-val ]; then
+              echo "Building minimal glslc + spirv-val via preinstalled CMake & Ninja..."
+              rm -rf /tmp/shaderc /tmp/spirv-build
+              git clone --depth 1 https://github.com/google/shaderc.git /tmp/shaderc
+              python3 /tmp/shaderc/utils/git-sync-deps
+              cmake -S /tmp/shaderc -B /tmp/shaderc/build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSHADERC_SKIP_TESTS=ON \
+                -DSHADERC_SKIP_EXAMPLES=ON \
+                -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+                -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+                -DSPIRV_SKIP_TESTS=ON \
+                -DENABLE_GLSLANG_BINARIES=OFF
+              GLSLC_TARGET=$(ninja -C /tmp/shaderc/build -t targets | awk -F: '/^(glslc|glslc_exe):/ {print $1; exit}')
+              echo "Building shaderc target: $GLSLC_TARGET"
+              ninja -C /tmp/shaderc/build -j"$(sysctl -n hw.ncpu)" "$GLSLC_TARGET"
+              mkdir -p /usr/local/opt/shader-tools/bin
+              cp "$(find /tmp/shaderc/build -name glslc -type f | head -1)" /usr/local/opt/shader-tools/bin/glslc
+
+              cmake -S /tmp/shaderc/third_party/spirv-tools -B /tmp/spirv-build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DSPIRV_SKIP_TESTS=ON \
+                -DSPIRV_SKIP_EXECUTABLES=OFF \
+                -DSPIRV_WERROR=OFF \
+                -DSPIRV-Headers_SOURCE_DIR=/tmp/shaderc/third_party/spirv-headers
+              ninja -C /tmp/spirv-build -j"$(sysctl -n hw.ncpu)" spirv-val spirv-as
+              cp "$(find /tmp/spirv-build -name spirv-val -type f | head -1)" /usr/local/opt/shader-tools/bin/spirv-val
+              cp "$(find /tmp/spirv-build -name spirv-as -type f | head -1)" /usr/local/opt/shader-tools/bin/spirv-as
+              rm -rf /tmp/shaderc /tmp/spirv-build
             fi
-            GLSLC_BIN=$(dirname "$(find "$VK_ROOT" -name glslc -type f 2>/dev/null | head -1)" 2>/dev/null || true)
-            if [ -n "$GLSLC_BIN" ] && [ "$GLSLC_BIN" != "." ]; then
-              echo "$GLSLC_BIN" >> "$GITHUB_PATH"
-              VK_MAC=$(dirname "$GLSLC_BIN")
-              if [ -d "$VK_MAC/lib/pkgconfig" ]; then
-                echo "PKG_CONFIG_PATH=$VK_MAC/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
-              fi
-            else
-              echo "VulkanSDK glslc not found, falling back to brew spirv-tools & shaderc..."
-              brew install spirv-tools shaderc
-            fi
+            echo "/usr/local/opt/shader-tools/bin" >> "$GITHUB_PATH"
           else
             brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
             echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
@@ -175,6 +195,15 @@ jobs:
             fi
           fi
 
+      - name: Save Intel prebuilt tools cache
+        if: runner.arch == 'X64' && steps.intel-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/opt/llvm
+            /usr/local/opt/glslang
+            /usr/local/opt/shader-tools
+          key: liuqin-intel-host-tools-v1
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
