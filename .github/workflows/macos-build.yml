@@ -81,13 +81,30 @@ jobs:
           from pathlib import Path
           p = Path('scripts/build-xnu-4k-baseline.sh')
           txt = p.read_text()
-          target = 'EXTRA_MAKE_ARGS+=("KernelConfigTables.cpo_CFLAGS_ADD=$PERSONALITY_CFLAGS")'
-          add = target + '\nEXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a")'
-          assert txt.count(target) == 1
-          p.write_text(txt.replace(target, add, 1))
-          print("Patched build-xnu-4k-baseline.sh: sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a")
-          PY
 
+          # 1. Diagnose compiler macros and ensure OS_ATOMIC_USE_LLSC=0 on arm64e / +lse in .cache/xnu-work
+          anchor1 = 'export XNU_AVAILABILITY_PL=$ROOT/.cache/fakeroot/usr/local/libexec/availability.pl'
+          inject1 = (
+              'echo "== diag: clang arm64 macros =="\n'
+              'xcrun -sdk iphoneos clang -arch "$XNU_ARCH_STRING" -miphoneos-version-min="$IOS_VERSION" -dM -E - < /dev/null | grep -E "ARM_ARCH|ATOMICS|arm64" || true\n'
+              'python3 -c "from pathlib import Path; ap = Path('.cache/xnu-work/libkern/os/atomic_private.h'); s = ap.read_text(); '
+              'old = '#if defined(__arm64__) && defined(__ARM_ARCH_8_2__)'; '
+              'new = '#if defined(__arm64__) && (defined(__ARM_ARCH_8_2__) || defined(__ARM_FEATURE_ATOMICS) || defined(__arm64e__))'; '
+              '(ap.write_text(s.replace(old, new, 1)), print('Patched atomic_private.h for arm64e/LSE CAS')) if old in s else print('atomic_private.h already patched')"\n'
+              + anchor1
+          )
+          assert txt.count(anchor1) == 1
+          txt = txt.replace(anchor1, inject1, 1)
+
+          # 2. Ensure sched_clutch.o gets -march=armv8.2-a -D__ARM_ARCH_8_2__=1
+          new_sc = 'EXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a -D__ARM_ARCH_8_2__=1")'
+          target = 'EXTRA_MAKE_ARGS+=("KernelConfigTables.cpo_CFLAGS_ADD=$PERSONALITY_CFLAGS")'
+          assert txt.count(target) == 1
+          txt = txt.replace(target, target + '\n' + new_sc, 1)
+
+          p.write_text(txt)
+          print("Patched build-xnu-4k-baseline.sh successfully")
+          PY
       - name: Check out UniXNU/uefi-sheng
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         uses: actions/checkout@v4
