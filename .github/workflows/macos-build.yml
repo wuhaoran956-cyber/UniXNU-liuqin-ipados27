@@ -142,7 +142,9 @@ jobs:
             /usr/local/opt/llvm
             /usr/local/opt/glslang
             /usr/local/opt/shader-tools
-          key: liuqin-intel-host-tools-v1
+          key: liuqin-intel-host-tools-v2
+          restore-keys: |
+            liuqin-intel-host-tools-v1
 
       - name: Install host tools
         run: |
@@ -162,6 +164,29 @@ jobs:
               tar -xJf /tmp/llvm.tar.xz -C /usr/local/opt/llvm --strip-components=1
               rm -f /tmp/llvm.tar.xz
             fi
+            if ! /usr/local/opt/llvm/bin/llvm-objcopy --version 2>/dev/null | grep -q "version 20\."; then
+              echo "Building official LLVM 20.1.8 llvm-objcopy (for Mach-O --globalize-symbol support)..."
+              rm -rf /tmp/llvm20 /tmp/llvm20-build
+              git clone --depth 1 --branch llvmorg-20.1.8 --filter=blob:none --sparse https://github.com/llvm/llvm-project.git /tmp/llvm20
+              git -C /tmp/llvm20 sparse-checkout set llvm cmake third-party
+              cmake -S /tmp/llvm20/llvm -B /tmp/llvm20-build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DLLVM_TARGETS_TO_BUILD="" \
+                -DLLVM_ENABLE_PROJECTS="" \
+                -DLLVM_INCLUDE_TESTS=OFF \
+                -DLLVM_INCLUDE_BENCHMARKS=OFF \
+                -DLLVM_INCLUDE_EXAMPLES=OFF \
+                -DLLVM_INCLUDE_DOCS=OFF \
+                -DLLVM_ENABLE_ZLIB=OFF \
+                -DLLVM_ENABLE_ZSTD=OFF \
+                -DLLVM_ENABLE_LIBXML2=OFF \
+                -DLLVM_ENABLE_TERMINFO=OFF
+              ninja -C /tmp/llvm20-build -j"$(sysctl -n hw.ncpu)" llvm-objcopy
+              cp /tmp/llvm20-build/bin/llvm-objcopy /usr/local/opt/llvm/bin/llvm-objcopy
+              chmod +x /usr/local/opt/llvm/bin/llvm-objcopy
+              rm -rf /tmp/llvm20 /tmp/llvm20-build
+            fi
+            /usr/local/opt/llvm/bin/llvm-objcopy --version
             ln -sfn /usr/local/opt/llvm /usr/local/opt/lld
             # Keep LLVM clang off PATH so XNU uses Xcode Apple Clang, while exposing binutils + lld
             mkdir -p /usr/local/opt/llvm-tools/bin
@@ -235,7 +260,7 @@ jobs:
             /usr/local/opt/llvm
             /usr/local/opt/glslang
             /usr/local/opt/shader-tools
-          key: liuqin-intel-host-tools-v1
+          key: liuqin-intel-host-tools-v2
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
