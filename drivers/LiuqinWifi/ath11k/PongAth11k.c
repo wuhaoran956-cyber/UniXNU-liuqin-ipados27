@@ -31,9 +31,12 @@ static u32 last_wmi[8], wmi_count;
 static void registered(struct ieee80211_hw *hw) { registered_hw = hw; }
 static int station_identity(struct ieee80211_hw *hw)
 {
-    if (is_valid_ether_addr(hw->wiphy->perm_addr)) return 0;
+    const u8 *perm = hw->wiphy->perm_addr;
+    /* QCA6490 without NV MAC falls back to random Qualcomm test prefix 00:03:7f:12:xx:xx */
+    const bool qcom_random = (perm[0] == 0x00 && perm[1] == 0x03 && perm[2] == 0x7f && perm[3] == 0x12);
+    if (is_valid_ether_addr(perm) && !qcom_random) return 0;
     const u8 *data; size_t bytes;
-    if (!lx_plat->fw_get || lx_plat->fw_get("wlan_mac.bin", &data, &bytes)) return -ENODEV;
+    if (!lx_plat->fw_get || lx_plat->fw_get("wlan_mac.bin", &data, &bytes)) return is_valid_ether_addr(perm) ? 0 : -ENODEV;
     size_t start=0;
     for (size_t i=0;i<bytes;i++) if(data[i]=='=') start=i+1;
     u8 address[6]={0};unsigned count=0;
@@ -42,7 +45,7 @@ static int station_identity(struct ieee80211_hw *hw)
         if(value<0) {if(count)break;continue;}
         address[count/2]=(address[count/2]<<4)|value;count++;
     }
-    if(count!=12 || !is_valid_ether_addr(address)) return -EINVAL;
+    if(count!=12 || !is_valid_ether_addr(address)) return is_valid_ether_addr(perm) ? 0 : -EINVAL;
     struct ath11k *ar=hw->priv;
     memcpy(hw->wiphy->perm_addr,address,6);memcpy(ar->mac_addr,address,6);
     lx_log(6,"Pong: installed board station identity before WMI vdev creation");

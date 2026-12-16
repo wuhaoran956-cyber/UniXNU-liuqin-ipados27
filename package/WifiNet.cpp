@@ -160,6 +160,50 @@ unsigned gScanCursor, gScanning;
 sheng_wifi_air gAir;
 uint64_t gLinkUpMs;
 uint64_t continuous_ms() { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_continuous_time(), &ns); return ns / 1000000; }
+struct {
+  uint8_t ssid[32];
+  unsigned ssid_len;
+  char pass[65];
+  unsigned pass_len;
+  bool has_pass;
+  bool user_forced_bssid;
+  uint8_t cur_bssid[6];
+  bool has_cur_bssid;
+  unsigned retries;
+} gLastJoin;
+struct { uint8_t bssid[6]; uint64_t until_ms; } gBadBssid[8];
+unsigned gBadBssidNext;
+bool bssid_is_bad(const uint8_t b[6], uint64_t now) {
+  for (unsigned i = 0; i < 8; ++i)
+    if (gBadBssid[i].until_ms > now && !memcmp(gBadBssid[i].bssid, b, 6)) return true;
+  return false;
+}
+void mark_bssid_bad(const uint8_t b[6], uint64_t now) {
+  for (unsigned i = 0; i < 8; ++i)
+    if (!memcmp(gBadBssid[i].bssid, b, 6)) { gBadBssid[i].until_ms = now + 90000; return; }
+  const unsigned slot = gBadBssidNext++ & 7u;
+  memcpy(gBadBssid[slot].bssid, b, 6);
+  gBadBssid[slot].until_ms = now + 90000;
+}
+bool pick_best_bssid(const uint8_t *ssid, unsigned ssid_len, uint8_t out_bssid[6], uint32_t *out_freq, int *out_sig) {
+  const uint64_t now = continuous_ms();
+  nw_bss_info b;
+  bool found = false;
+  int best_score = -10000;
+  for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
+    if (nw_wifi_bss_get(i, &b)) continue;
+    if (b.ssid_len != ssid_len || memcmp(b.ssid, ssid, ssid_len)) continue;
+    if (bssid_is_bad(b.bssid, now)) continue;
+    const int score = b.signal_dbm + (b.freq_mhz >= 4900 ? 12 : 0);
+    if (!found || score > best_score) {
+      found = true; best_score = score;
+      memcpy(out_bssid, b.bssid, 6);
+      if (out_freq) *out_freq = b.freq_mhz;
+      if (out_sig) *out_sig = b.signal_dbm;
+    }
+  }
+  return found;
+}
 bool gUserJoin;  // the wireless daemon joined, left or switched the radio itself: the unattended test join steps aside
 uint32_t gLogged[256 / 32];
 
@@ -215,6 +259,7 @@ void disconnect_user() {
   // leave it within seconds (run108: joined three times, "link lost: reason 3" four times, no address).
   if (gKeepJoin) { log(6, "wifi-net: a disconnect request is not carried out (wifi-aj=2)"); return; }
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
+  memset(&gLastJoin, 0, sizeof gLastJoin);
   gUserJoin = true; gLinkSuppressed = true; gAssocResult = kAssocFailed;
   nw_wifi_disconnect();
   sheng_wifi_wake();
@@ -258,6 +303,25 @@ void on_connect_done(int result) {
   if (result == NW_RES_OK && snapshot.state != NW_STA_UP) {
     log(6, "wifi-net: ignore authorization without an active link"); return;
   }
+  if (result != NW_RES_OK && result != NW_RES_BAD_KEY && gLastJoin.has_cur_bssid) {
+    mark_bssid_bad(gLastJoin.cur_bssid, continuous_ms());
+    if (!gLastJoin.user_forced_bssid && gLastJoin.retries < 3 && gLastJoin.ssid_len > 0) {
+      uint8_t nextBssid[6] = {}; uint32_t nextFreq = 0; int nextSig = 0;
+      if (pick_best_bssid(gLastJoin.ssid, gLastJoin.ssid_len, nextBssid, &nextFreq, &nextSig)) {
+        gLastJoin.retries++;
+        memcpy(gLastJoin.cur_bssid, nextBssid, 6);
+        log(6, "wifi-net: BSSID rejected (res=%d), retry #%u -> %02x:%02x:%02x:%02x:%02x:%02x on %u MHz (%d dBm)",
+            result, gLastJoin.retries, nextBssid[0], nextBssid[1], nextBssid[2], nextBssid[3], nextBssid[4], nextBssid[5], nextFreq, nextSig);
+        if (!nw_wifi_connect(gLastJoin.ssid, gLastJoin.ssid_len, nextBssid,
+                             gLastJoin.has_pass ? gLastJoin.pass : nullptr,
+                             gLastJoin.has_pass ? gLastJoin.pass_len : 0)) {
+          sheng_wifi_wake();
+          return;
+        }
+      }
+    }
+  }
+  memset(&gLastJoin, 0, sizeof gLastJoin);
   gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
   log(6, "wifi-net: join finished: module result %d", result);
@@ -673,9 +737,27 @@ int apple80211(bool set, apple80211req &rq) {
       gUserJoin = true; gLinkSuppressed = false;
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
       log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
-      gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
+      uint8_t pickedBssid[6] = {};
+      const uint8_t *useBssid = nullptr;
+      if (hasBssid) {
+        useBssid = a.bssid;
+      } else {
+        uint32_t pickedFreq = 0; int pickedSig = 0;
+        if (pick_best_bssid(a.ssid, a.ssid_length, pickedBssid, &pickedFreq, &pickedSig)) {
+          useBssid = pickedBssid;
+          log(6, "wifi-net: auto-picked %02x:%02x:%02x:%02x:%02x:%02x on %u MHz (%d dBm)",
+              pickedBssid[0], pickedBssid[1], pickedBssid[2], pickedBssid[3], pickedBssid[4], pickedBssid[5], pickedFreq, pickedSig);
+        }
+      }
+      memset(&gLastJoin, 0, sizeof gLastJoin);
+      memcpy(gLastJoin.ssid, a.ssid, a.ssid_length);
+      gLastJoin.ssid_len = a.ssid_length;
+      if (hasKey) { memcpy(gLastJoin.pass, pass, keyLength); gLastJoin.pass_len = keyLength; gLastJoin.has_pass = true; }
+      gLastJoin.user_forced_bssid = hasBssid;
+      if (useBssid) { memcpy(gLastJoin.cur_bssid, useBssid, 6); gLastJoin.has_cur_bssid = true; }
+      gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, useBssid, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
       if (!r) sheng_wifi_wake();
-      else { gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
+      else { memset(&gLastJoin, 0, sizeof gLastJoin); gAssocResult = kAssocFailed; __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE); }
       memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
       return r ? EINVAL : 0; }
     case kDisassociate: case kDeauth: log(6, "wifi-net: leave"); disconnect_user(); return 0;
