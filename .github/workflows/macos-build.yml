@@ -34,7 +34,7 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
@@ -43,8 +43,7 @@ jobs:
     steps:
       - name: Select newest Xcode 26 SDK
         run: |
-          XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer 2>/dev/null | sort -V | tail -1)
-          if [ -z "$XCODE_DIR" ]; then XCODE_DIR=/Applications/Xcode.app/Contents/Developer; fi
+          XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer 2>/dev/null | sort -V | tail -1)
           echo "DEVELOPER_DIR=$XCODE_DIR" >> "$GITHUB_ENV"
           echo "Using DEVELOPER_DIR=$XCODE_DIR"
 
@@ -77,29 +76,7 @@ jobs:
             echo "Applying $(basename "$patch")"
             git apply "$patch"
           done
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('scripts/build-xnu-4k-baseline.sh')
-          txt = p.read_text()
 
-          anchor1 = 'export XNU_AVAILABILITY_PL=$ROOT/.cache/fakeroot/usr/local/libexec/availability.pl'
-          inject1 = (
-              'echo "== diag: clang arm64 macros =="\n'
-              'xcrun -sdk iphoneos clang -arch "$XNU_ARCH_STRING" -miphoneos-version-min="$IOS_VERSION" -dM -E - < /dev/null | grep -E "ARM_ARCH|ATOMICS|arm64" || true\n'
-              'python3 -c \'import base64; exec(base64.b64decode("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmFwID0gUGF0aCgnLmNhY2hlL3hudS13b3JrL2xpYmtlcm4vb3MvYXRvbWljX3ByaXZhdGUuaCcpCnMgPSBhcC5yZWFkX3RleHQoKQpvbGQgPSAnI2lmIGRlZmluZWQoX19hcm02NF9fKSAmJiBkZWZpbmVkKF9fQVJNX0FSQ0hfOF8yX18pJwpuZXcgPSAnI2lmIGRlZmluZWQoX19hcm02NF9fKSAmJiAoZGVmaW5lZChfX0FSTV9BUkNIXzhfMl9fKSB8fCBkZWZpbmVkKF9fQVJNX0ZFQVRVUkVfQVRPTUlDUykgfHwgZGVmaW5lZChfX2FybTY0ZV9fKSknCmlmIG9sZCBpbiBzOgogICAgYXAud3JpdGVfdGV4dChzLnJlcGxhY2Uob2xkLCBuZXcsIDEpKQogICAgcHJpbnQoJ1BhdGNoZWQgYXRvbWljX3ByaXZhdGUuaCBmb3IgYXJtNjRlL0xTRSBDQVMnKQplbHNlOgogICAgcHJpbnQoJ2F0b21pY19wcml2YXRlLmggYWxyZWFkeSBwYXRjaGVkIG9yIG5vdCBtYXRjaGVkJykK").decode())\'\n'
-              + anchor1
-          )
-          assert txt.count(anchor1) == 1
-          txt = txt.replace(anchor1, inject1, 1)
-
-          target = 'EXTRA_MAKE_ARGS+=("KernelConfigTables.cpo_CFLAGS_ADD=$PERSONALITY_CFLAGS")'
-          new_sc = 'EXTRA_MAKE_ARGS+=("sched_clutch.o_CFLAGS_ADD=-march=armv8.2-a -D__ARM_ARCH_8_2__=1")'
-          assert txt.count(target) == 1
-          txt = txt.replace(target, target + '\n' + new_sc, 1)
-
-          p.write_text(txt)
-          print('Patched build-xnu-4k-baseline.sh successfully')
-          PY
       - name: Check out UniXNU/uefi-sheng
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         uses: actions/checkout@v4
@@ -133,141 +110,17 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Restore Intel prebuilt tools cache
-        id: intel-tools-cache
-        if: runner.arch == 'X64'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            /usr/local/opt/llvm
-            /usr/local/opt/glslang
-            /usr/local/opt/shader-tools
-          key: liuqin-intel-host-tools-v3
-          restore-keys: |
-            liuqin-intel-host-tools-v2
-            liuqin-intel-host-tools-v1
-
       - name: Install host tools
         run: |
-          if [ "$(uname -m)" = "x86_64" ]; then
-            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-            brew install dtc nasm bison blacktop/tap/ipsw mtools
-            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-            if ! command -v unifdef >/dev/null; then
-              brew install unifdef
-              echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
-            fi
-
-            if [ ! -x /usr/local/opt/llvm/bin/llvm-objcopy ]; then
-              echo "Installing prebuilt LLVM 19.1.7 macOS-X64..."
-              mkdir -p /usr/local/opt/llvm
-              curl -fSL --retry 3 https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz -o /tmp/llvm.tar.xz
-              tar -xJf /tmp/llvm.tar.xz -C /usr/local/opt/llvm --strip-components=1
-              rm -f /tmp/llvm.tar.xz
-            fi
-            if ! /usr/local/opt/llvm/bin/llvm-as --version 2>/dev/null | grep -q "version 21\." || ! /usr/local/opt/llvm/bin/llvm-objcopy --version 2>/dev/null | grep -q "version 21\."; then
-              echo "Building official LLVM 21.1.8 core tools (llvm-objcopy, llvm-as, llvm-dis, llvm-nm, llvm-link, llvm-ar)..."
-              rm -rf /tmp/llvm21 /tmp/llvm21-build
-              git clone --depth 1 --branch llvmorg-21.1.8 --filter=blob:none --sparse https://github.com/llvm/llvm-project.git /tmp/llvm21
-              git -C /tmp/llvm21 sparse-checkout set llvm cmake third-party
-              cmake -S /tmp/llvm21/llvm -B /tmp/llvm21-build -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DLLVM_TARGETS_TO_BUILD="" \
-                -DLLVM_ENABLE_PROJECTS="" \
-                -DLLVM_INCLUDE_TESTS=OFF \
-                -DLLVM_INCLUDE_BENCHMARKS=OFF \
-                -DLLVM_INCLUDE_EXAMPLES=OFF \
-                -DLLVM_INCLUDE_DOCS=OFF \
-                -DLLVM_ENABLE_ZLIB=OFF \
-                -DLLVM_ENABLE_ZSTD=OFF \
-                -DLLVM_ENABLE_LIBXML2=OFF \
-                -DLLVM_ENABLE_TERMINFO=OFF
-              ninja -C /tmp/llvm21-build -j"$(sysctl -n hw.ncpu)" llvm-objcopy llvm-as llvm-dis llvm-nm llvm-link llvm-ar
-              for t in llvm-objcopy llvm-as llvm-dis llvm-nm llvm-link llvm-ar; do
-                cp "/tmp/llvm21-build/bin/$t" "/usr/local/opt/llvm/bin/$t"
-                chmod +x "/usr/local/opt/llvm/bin/$t"
-              done
-              ln -sfn /usr/local/opt/llvm/bin/llvm-objcopy /usr/local/opt/llvm/bin/llvm-strip
-              ln -sfn /usr/local/opt/llvm/bin/llvm-ar /usr/local/opt/llvm/bin/llvm-ranlib
-              rm -rf /tmp/llvm21 /tmp/llvm21-build
-            fi
-            /usr/local/opt/llvm/bin/llvm-objcopy --version
-            /usr/local/opt/llvm/bin/llvm-as --version
-            ln -sfn /usr/local/opt/llvm /usr/local/opt/lld
-            # Keep LLVM clang/clang++ off PATH so XNU uses Xcode Apple Clang, while exposing all llvm-* and lld tools
-            rm -rf /usr/local/opt/llvm-tools/bin
-            mkdir -p /usr/local/opt/llvm-tools/bin
-            for f in /usr/local/opt/llvm/bin/llvm-* /usr/local/opt/llvm/bin/ld.lld /usr/local/opt/llvm/bin/lld*; do
-              if [ -e "$f" ]; then
-                ln -sfn "$f" "/usr/local/opt/llvm-tools/bin/$(basename "$f")"
-              fi
-            done
-            echo "/usr/local/opt/llvm-tools/bin" >> "$GITHUB_PATH"
-
-            GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang \( -name glslangValidator -o -name glslang \) -type f 2>/dev/null | head -1)" 2>/dev/null || true)
-            if [ -z "$GLSLANG_BIN" ] || [ "$GLSLANG_BIN" = "." ]; then
-              echo "Installing prebuilt glslang 16.7.0 universal..."
-              mkdir -p /usr/local/opt/glslang
-              curl -fSL --retry 3 https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz -o /tmp/glslang.tgz
-              tar -xzf /tmp/glslang.tgz -C /usr/local/opt/glslang
-              rm -f /tmp/glslang.tgz
-              GLSLANG_BIN=$(dirname "$(find /usr/local/opt/glslang \( -name glslangValidator -o -name glslang \) -type f | head -1)")
-            fi
-            if [ -e "$GLSLANG_BIN/glslang" ] && [ ! -e "$GLSLANG_BIN/glslangValidator" ]; then
-              ln -sfn "$GLSLANG_BIN/glslang" "$GLSLANG_BIN/glslangValidator"
-            fi
-            echo "$GLSLANG_BIN" >> "$GITHUB_PATH"
-
-            if [ ! -x /usr/local/opt/shader-tools/bin/glslc ] || [ ! -x /usr/local/opt/shader-tools/bin/spirv-val ]; then
-              echo "Building minimal glslc + spirv-val via preinstalled CMake & Ninja..."
-              rm -rf /tmp/shaderc /tmp/spirv-build
-              git clone --depth 1 https://github.com/google/shaderc.git /tmp/shaderc
-              python3 /tmp/shaderc/utils/git-sync-deps
-              cmake -S /tmp/shaderc -B /tmp/shaderc/build -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DSHADERC_SKIP_TESTS=ON \
-                -DSHADERC_SKIP_EXAMPLES=ON \
-                -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
-                -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
-                -DSPIRV_SKIP_TESTS=ON \
-                -DENABLE_GLSLANG_BINARIES=OFF
-              GLSLC_TARGET=$(ninja -C /tmp/shaderc/build -t targets | awk -F: '/^(glslc_exe):/ {print $1; exit}')
-              if [ -z "$GLSLC_TARGET" ]; then GLSLC_TARGET="glslc_exe"; fi
-              ninja -C /tmp/shaderc/build -j"$(sysctl -n hw.ncpu)" "$GLSLC_TARGET"
-              mkdir -p /usr/local/opt/shader-tools/bin
-              cp "$(find /tmp/shaderc/build -name glslc -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/glslc
-              cmake -S /tmp/shaderc/third_party/spirv-tools -B /tmp/spirv-build -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DSPIRV_SKIP_TESTS=ON \
-                -DSPIRV_SKIP_EXECUTABLES=OFF \
-                -DSPIRV_WERROR=OFF \
-                -DSPIRV-Headers_SOURCE_DIR=/tmp/shaderc/third_party/spirv-headers
-              ninja -C /tmp/spirv-build -j"$(sysctl -n hw.ncpu)" spirv-val spirv-as
-              cp "$(find /tmp/spirv-build -name spirv-val -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/spirv-val
-              cp "$(find /tmp/spirv-build -name spirv-as -type f -perm +111 | head -1)" /usr/local/opt/shader-tools/bin/spirv-as
-              rm -rf /tmp/shaderc /tmp/spirv-build
-            fi
-            echo "/usr/local/opt/shader-tools/bin" >> "$GITHUB_PATH"
-          else
-            brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
-            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-            if ! command -v unifdef >/dev/null; then
-              brew install unifdef
-              echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
-            fi
+          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Save Intel prebuilt tools cache
-        if: runner.arch == 'X64' && steps.intel-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            /usr/local/opt/llvm
-            /usr/local/opt/glslang
-            /usr/local/opt/shader-tools
-          key: liuqin-intel-host-tools-v3
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
@@ -293,13 +146,9 @@ jobs:
       - name: Report toolchain
         run: |
           sw_vers
-          uname -m
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           python3 --version
-          for t in clang llvm-nm llvm-objcopy ld.lld mformat mcopy dtc nasm bison glslangValidator glslc spirv-as ipsw unifdef; do
-            printf '%-16s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
-          done
           df -h "$GITHUB_WORKSPACE"
 
       - name: Resolve configuration and fetch sources
@@ -308,7 +157,6 @@ jobs:
         run: |
           ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
           ./unixnu fetch -D ../device
-          python3 -c 'import base64; exec(base64.b64decode("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmNudCA9IDAKZm9yIHJvb3RfZGlyIGluIChQYXRoKCcuJyksIFBhdGgoJy4uL2RldmljZScpKToKICAgIGZvciBmIGluIHJvb3RfZGlyLnJnbG9iKCcqJyk6CiAgICAgICAgaWYgJy5naXQnIGluIGYucGFydHMgb3IgJ3JlZmVyJyBpbiBmLnBhcnRzIG9yICcuY2FjaGUnIGluIGYucGFydHMgb3IgJ291dCcgaW4gZi5wYXJ0cyBvciBub3QgZi5pc19maWxlKCk6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgaWYgZi5zdWZmaXggaW4gKCcucHknLCAnLnNoJywgJy5taycsICcudG9tbCcsICcudHh0JywgJy5jb25maWcnKSBvciAnTWFrZWZpbGUnIGluIGYubmFtZToKICAgICAgICAgICAgdHJ5OgogICAgICAgICAgICAgICAgdHh0ID0gZi5yZWFkX3RleHQoKQogICAgICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgaWYgJy1Xbm8tdW5uZWNlc3NhcnktdmlydHVhbC1zcGVjaWZpZXInIGluIHR4dDoKICAgICAgICAgICAgICAgIGYud3JpdGVfdGV4dCh0eHQucmVwbGFjZSgnLVduby11bm5lY2Vzc2FyeS12aXJ0dWFsLXNwZWNpZmllcicsICctV25vLXVua25vd24td2FybmluZy1vcHRpb24nKSkKICAgICAgICAgICAgICAgIHByaW50KCdQYXRjaGVkIHdhcm5pbmcgZmxhZyBpbjonLCBmKQogICAgICAgICAgICAgICAgY250ICs9IDEKcHJpbnQoZidUb3RhbCBmaWxlcyBwYXRjaGVkIGZvciB3YXJuaW5nIGZsYWc6IHtjbnR9JykK").decode())'
           ./unixnu status --json -D ../device | tee "$RUNNER_TEMP/status.json"
 
       - name: Restore cached Data seed
