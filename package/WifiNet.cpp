@@ -194,7 +194,7 @@ bool pick_best_bssid(const uint8_t *ssid, unsigned ssid_len, uint8_t out_bssid[6
     if (nw_wifi_bss_get(i, &b)) continue;
     if (b.ssid_len != ssid_len || memcmp(b.ssid, ssid, ssid_len)) continue;
     if (bssid_is_bad(b.bssid, now)) continue;
-    const int score = b.signal_dbm + (b.freq_mhz >= 4900 ? 12 : 0);
+    const int score = b.signal_dbm + (b.freq_mhz >= 4900 ? 6 : 0);
     if (!found || score > best_score) {
       found = true; best_score = score;
       memcpy(out_bssid, b.bssid, 6);
@@ -203,6 +203,14 @@ bool pick_best_bssid(const uint8_t *ssid, unsigned ssid_len, uint8_t out_bssid[6
     }
   }
   return found;
+}
+int live_signal_dbm(const nw_wifi_status &st) {
+  nw_bss_info b;
+  for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
+    if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6) && b.signal_dbm < 0 && b.signal_dbm > -120)
+      return b.signal_dbm;
+  }
+  return st.signal_dbm;
 }
 bool gUserJoin;  // the wireless daemon joined, left or switched the radio itself: the unattended test join steps aside
 uint32_t gLogged[256 / 32];
@@ -330,7 +338,8 @@ void on_connect_done(int result) {
   if (result == NW_RES_OK) {
     post_event(kEvSsidChanged, nullptr, 0); post_event(kEvBssidChanged, nullptr, 0);
     nw_wifi_status st; nw_wifi_status_get(&st);
-    link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
+    const int sig = live_signal_dbm(st);
+    link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = sig; ev.noise = static_cast<uint16_t>(-95); ev.snr = sig > -95 ? sig + 95 : 0;
     post_event(kEvLinkChanged, &ev, sizeof ev);
   }
 }
@@ -779,7 +788,7 @@ int apple80211(bool set, apple80211req &rq) {
   case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
   case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}
     if (type == kRssi && st.state != NW_STA_UP) return ENOENT;
-    const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);
+    const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(live_signal_dbm(st)) : -95);
     w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
@@ -805,8 +814,9 @@ int apple80211(bool set, apple80211req &rq) {
     if (st.state < NW_STA_ASSOC) return ENOENT;
     nw_bss_info b; const int count = nw_wifi_bss_count();
     for (int i = 0; i < count; i++) if (!nw_wifi_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) {
-      fill_result(out.res, b, rq.req_len); out.res.rssi = st.signal_dbm;
-      out.res.snr = st.signal_dbm > -95 && st.signal_dbm < 0 ? st.signal_dbm + 95 : 0;
+      const int sig = live_signal_dbm(st);
+      fill_result(out.res, b, rq.req_len); out.res.rssi = sig;
+      out.res.snr = sig > -95 && sig < 0 ? sig + 95 : 0;
       return copy_out(rq, &out.res, sizeof out.res);
     }
     return ENOENT; }

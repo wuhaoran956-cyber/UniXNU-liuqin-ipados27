@@ -30,7 +30,7 @@ extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import
 // [4] power APID, [5] GPIO APID, [6] interrupts of other APIDs cleared, [7] PDC version, [8] last error, [9] spurious interrupts
 extern "C" {volatile int32_t native_buttons_stats[10];}
 // 1 while the magnetic folio cover is closed over the screen (TLMM GPIO 10 active-low on liuqin).
-extern "C" {volatile uint32_t native_keyboard_lid_closed;}
+extern "C" {volatile uint32_t native_keyboard_lid_closed; volatile uint32_t native_power_key_events;}
 
 namespace {
 constexpr uint64_t kCore = 0xc400000, kObsrvr = 0xc440000, kChnls = 0xc500000, kIntr = 0xc4c0000, kCnfg = 0xc42d000, kPdc = 0xb220000;
@@ -261,6 +261,8 @@ void buttonsThread(void *, wait_result_t) {
             __atomic_store_n(&gSwallowPower, swallow, __ATOMIC_RELEASE);
         }
         if (mask != last) {
+            if ((mask & kReportPower) && !(last & kReportPower))
+                __atomic_add_fetch(&native_power_key_events, 1u, __ATOMIC_RELEASE);
             last = mask;
             native_buttons_stats[3] = (int32_t)mask;
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
