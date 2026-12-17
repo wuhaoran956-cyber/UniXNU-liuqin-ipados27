@@ -7,13 +7,13 @@ Glass icons, causing missing blank icons and repeated respawn stutter.
 Ensure iconservicesagent keeps at least a 512MB active/inactive limit without
 an inactive fatal cap so icon caches finish rendering and persist to disk.
 ---
- bsd/kern/kern_memorystatus.c | 11 +++++++++++
- 1 file changed, 11 insertions(+)
+ bsd/kern/kern_memorystatus.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
 
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
-@@ -3270,6 +3270,17 @@
+@@ -3270,6 +3270,16 @@
  		options |= MEMLIMIT_INACTIVE_FATAL;
  	}
  
