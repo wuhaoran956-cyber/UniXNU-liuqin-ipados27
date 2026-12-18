@@ -71,7 +71,7 @@ static void noteUnknownKeys(OSDictionary *dictionary) {
     volatile int32_t *diag = native_backlight_diag;
     diag[17] = (int32_t)dictionary->getCount();
     if (!slotEmpty(&diag[12])) return;
-    OSPtr<OSCollectionIterator> it = OSCollectionIterator::withCollection(dictionary);
+    OSCollectionIterator *it = OSCollectionIterator::withCollection(dictionary);
     if (!it) return;
     while (OSObject *key = it->getNextObject()) {
         OSString *name = OSDynamicCast(OSString, key);
@@ -87,6 +87,7 @@ static void noteUnknownKeys(OSDictionary *dictionary) {
             break;
         }
     }
+    it->release();
 }
 // Xiaomi Pad 6 Pro (liuqin, SM8475): single Kinetic KTZ8866 at I2C 0x11 on i2c1@984000 (QUPv3 wrap0 SE1, GIC_SPI 602).
 constexpr uint64_t kGcc = 0x100000, kGccMapSize = 0x70000, kSeA = 0x984000;
