@@ -21,3 +21,4 @@ platform-error-name-address.patch
 window-outside-memory-adoption.patch
 liuqin-iconservices-memlimit.patch
 liuqin-union-one-volume.patch
+liuqin-bindfs-stable-fsid-uuid.patch
