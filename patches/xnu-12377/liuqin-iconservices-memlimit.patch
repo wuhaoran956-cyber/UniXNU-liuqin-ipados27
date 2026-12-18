@@ -1,10 +1,10 @@
 From: UniXNU-liuqin <liuqin@unixnu.local>
-Subject: [PATCH] memorystatus: keep iconservicesagent memlimit >= 512MB on 8GB liuqin
+Subject: [PATCH] memorystatus: keep iconservices* memlimit >= 1024MB on 8GB liuqin
 
 On 8GB Xiaomi Pad 6 Pro running iPadOS 27 (24A446), iconservicesagent hits
 per-process-limit (~187MB / 15MB inactive hard limit) while rendering Liquid
 Glass icons, causing missing blank icons and repeated respawn stutter.
-Ensure iconservicesagent keeps at least a 512MB active/inactive limit without
+Ensure iconservicesagent keeps at least a 1024MB active/inactive limit without
 an inactive fatal cap so icon caches finish rendering and persist to disk.
 ---
  bsd/kern/kern_memorystatus.c | 10 ++++++++++
@@ -13,18 +13,18 @@ an inactive fatal cap so icon caches finish rendering and persist to disk.
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
-@@ -3270,6 +3270,16 @@
+@@ -3270,6 +3270,17 @@
  		options |= MEMLIMIT_INACTIVE_FATAL;
  	}
  
-+	if (strncmp(proc_best_name(p), "iconservicesagent", 17) == 0) {
-+		if (active_limit > 0 && active_limit < 512) {
-+			active_limit = 512;
++	if (strncmp(proc_best_name(p), "iconservices", 12) == 0) {
++		if (active_limit > 0 && active_limit < 1024) {
++			active_limit = 1024;
 +		}
-+		if (inactive_limit > 0 && inactive_limit < 512) {
-+			inactive_limit = 512;
++		if (inactive_limit > 0 && inactive_limit < 1024) {
++			inactive_limit = 1024;
 +		}
-+		options &= ~MEMLIMIT_INACTIVE_FATAL;
++		options &= ~(MEMLIMIT_INACTIVE_FATAL | MEMLIMIT_ACTIVE_FATAL);
 +	}
 +
  	memorystatus_log_debug(

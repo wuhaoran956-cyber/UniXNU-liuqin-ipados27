@@ -39,6 +39,9 @@
 // GeniI2c.h error, or a setup code), [10] interrupts from engine a, [11] from engine b, [12] interrupt mode (0 polling, 1 attached, else
 // the attach result), [13] transfer timeouts, [14] attach tries, [15] transfers done
 extern "C" {extern volatile int32_t native_backlight_stats[16];}
+// [0] setProperties calls, [1] last brightness-nits (signed 16.16), [2] last "brightness" value, [3] calls with neither key,
+// [4] BL_EN read at start, [5] bit0 ledOn | bit1 blEnKnown, [6] BL_EN off writes, [7] BL_EN on writes.
+extern "C" {extern volatile int32_t native_backlight_diag[8];}
 // The last brightness asked for: [0] level, [1] fade in milliseconds; [2] request timer runs, [3] fades begun from a request; [4] interrupts
 // with no status bit set, [5] the last status an interrupt saw.
 extern "C" {volatile int32_t native_backlight_request[6];}
@@ -156,6 +159,7 @@ class ShengBacklight : public IOService {
         else if (e.written != (int32_t)target) {
             e.sending = target;
             if (e.blEnKnown && target > 0 && !e.ledOn) {
+                native_backlight_diag[7] = native_backlight_diag[7] + 1;
                 e.step = StepWriteEn;
                 rc = geni_i2c_start_write(&e.bus, kBlEn, (uint8_t)(e.blEnOrig | kBlEnBit));
             } else {
@@ -194,7 +198,11 @@ class ShengBacklight : public IOService {
             break;
         case StepReadEn:
             e.started = true;
-            if (ok) {e.blEnOrig = e.bus.data; e.blEnKnown = true; e.ledOn = (e.blEnOrig & kBlEnBit) != 0;}
+            if (ok) {
+                e.blEnOrig = e.bus.data; e.blEnKnown = true; e.ledOn = (e.blEnOrig & kBlEnBit) != 0;
+                native_backlight_diag[4] = (int32_t)e.blEnOrig;
+                native_backlight_diag[5] = (e.ledOn ? 1 : 0) | (e.blEnKnown ? 2 : 0);
+            }
             break;
         case StepWriteEn:
             if (e.sending > 0) {
@@ -213,6 +221,7 @@ class ShengBacklight : public IOService {
             break;
         case StepWriteMsb:
             if (ok && e.sending == 0 && e.blEnKnown && e.ledOn) {
+                native_backlight_diag[6] = native_backlight_diag[6] + 1;
                 rc = geni_i2c_start_write(&e.bus, kBlEn, (uint8_t)(e.blEnOrig & ~kBlEnBit));
                 e.step = StepWriteEn;
                 break;
@@ -576,19 +585,23 @@ public:
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
+        native_backlight_diag[0] = native_backlight_diag[0] + 1;
         // iPadOS 27 sends signed 16.16 nits and ramps them itself (zero or less is the display going dark); iPadOS 17 sends a level and a
         // fade period in 16.16 seconds.
         uint32_t goal;
         uint64_t milliseconds = 0;
         if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
             goal = levelForNits((int32_t)nits->unsigned32BitValue());
+            native_backlight_diag[1] = (int32_t)nits->unsigned32BitValue();
         } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
             OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
             const int32_t requested = (int32_t)brightness->unsigned32BitValue();
+            native_backlight_diag[2] = requested;
             goal = requested < 0 ? 0 : (uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested;
             milliseconds = fadePeriod ? ((uint64_t)fadePeriod->unsigned32BitValue() * 1000) >> 16 : 0;
             if (milliseconds > 5000) milliseconds = 5000;
         } else {
+            native_backlight_diag[3] = native_backlight_diag[3] + 1;
             return kIOReturnSuccess;
         }
         bump(1);

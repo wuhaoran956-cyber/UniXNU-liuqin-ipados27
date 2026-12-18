@@ -77,6 +77,8 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile uint32_t native_touch_diag[8] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_backlight_diag[8] __attribute__((weak_import));
+extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
 extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
@@ -109,8 +111,8 @@ extern size_t sheng_bluetooth_hci_dump(char *, size_t, uint64_t *) __attribute__
 enum {
     LogBlock = 4096,
     LogMsgFirst = 1,
-    LogMsgBlocks = 32,
-    LogSlotFirst = 33,
+    LogMsgBlocks = 128,
+    LogSlotFirst = 129,
     LogSlotBlocks = 16,
     LogPeriodMs = 2000,
     LogMaxErrors = 3,
@@ -338,6 +340,18 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &native_backlight_stats ? native_backlight_stats[2] : 0,
              &native_backlight_stats ? native_backlight_stats[9] : 0,
              &native_cpufreq_row ? native_cpufreq_row : "");
+    at = put_line(out, at, cap, row);
+    snprintf(row, sizeof row,
+             "[bl] calls=%d nits=%d brt=%d nokey=%d en=0x%x flags=%d off=%d on=%d goal=%d",
+             &native_backlight_diag ? native_backlight_diag[0] : 0,
+             &native_backlight_diag ? native_backlight_diag[1] : 0,
+             &native_backlight_diag ? native_backlight_diag[2] : 0,
+             &native_backlight_diag ? native_backlight_diag[3] : 0,
+             &native_backlight_diag ? native_backlight_diag[4] : 0,
+             &native_backlight_diag ? native_backlight_diag[5] : 0,
+             &native_backlight_diag ? native_backlight_diag[6] : 0,
+             &native_backlight_diag ? native_backlight_diag[7] : 0,
+             &native_backlight_request ? native_backlight_request[0] : 0);
     at = put_line(out, at, cap, row);
 
     snprintf(row, sizeof row,
