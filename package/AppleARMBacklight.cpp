@@ -26,6 +26,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSCollectionIterator.h>
+#include <libkern/c++/OSArray.h>
 #include <pexpert/pexpert.h>
 #include "GeniI2c.h"
 #include "LidClamshell.h"
@@ -62,6 +63,10 @@ static void nameBlocks(const char *name, int32_t out[4]) {
     for (int i = 0; i < 4; i++) out[i] = nameWord(tmp + i * 4);
 }
 static bool slotEmpty(const volatile int32_t *slot) {return !slot[0] && !slot[1] && !slot[2] && !slot[3];}
+static int32_t valueKind(OSObject *value) {
+    return !value ? 0 : OSDynamicCast(OSNumber, value) ? 1 : OSDynamicCast(OSString, value) ? 2 : OSDynamicCast(OSData, value) ? 3 :
+           OSDynamicCast(OSDictionary, value) ? 4 : OSDynamicCast(OSArray, value) ? 5 : 6;
+}
 static void noteUnknownKeys(OSDictionary *dictionary) {
     volatile int32_t *diag = native_backlight_diag;
     diag[17] = (int32_t)dictionary->getCount();
@@ -75,8 +80,10 @@ static void noteUnknownKeys(OSDictionary *dictionary) {
         nameBlocks(text && text[0] ? text : "<unnamed>", words);
         if (slotEmpty(&diag[8])) {
             for (int i = 0; i < 4; i++) diag[8 + i] = words[i];
+            if (name) diag[18] = valueKind(dictionary->getObject(name));
         } else if (diag[8] != words[0] || diag[9] != words[1] || diag[10] != words[2] || diag[11] != words[3]) {
             for (int i = 0; i < 4; i++) diag[12 + i] = words[i];
+            if (name) diag[19] = valueKind(dictionary->getObject(name));
             break;
         }
     }
