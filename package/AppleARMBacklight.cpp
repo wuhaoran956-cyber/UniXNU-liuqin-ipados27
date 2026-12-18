@@ -25,6 +25,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSSymbol.h>
+#include <libkern/c++/OSCollectionIterator.h>
 #include <pexpert/pexpert.h>
 #include "GeniI2c.h"
 #include "LidClamshell.h"
@@ -41,7 +42,7 @@
 extern "C" {extern volatile int32_t native_backlight_stats[16];}
 // [0] setProperties calls, [1] last brightness-nits (signed 16.16), [2] last "brightness" value, [3] calls with neither key,
 // [4] BL_EN read at start, [5] bit0 ledOn | bit1 blEnKnown, [6] BL_EN off writes, [7] BL_EN on writes.
-extern "C" {extern volatile int32_t native_backlight_diag[8];}
+extern "C" {extern volatile int32_t native_backlight_diag[32];}
 // The last brightness asked for: [0] level, [1] fade in milliseconds; [2] request timer runs, [3] fades begun from a request; [4] interrupts
 // with no status bit set, [5] the last status an interrupt saw.
 extern "C" {volatile int32_t native_backlight_request[6];}
@@ -50,6 +51,36 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
 namespace {
+// The first two distinct property keys of setProperties calls that carry neither brightness key, 16 bytes each packed into four
+// words ([8..11] and [12..15]) so a boot log shows what iPadOS 27 sends when the brightness slider moves; [17] is the last key count.
+static int32_t nameWord(const char *p) {
+    return (int32_t)((uint32_t)(uint8_t)p[0] | ((uint32_t)(uint8_t)p[1] << 8) | ((uint32_t)(uint8_t)p[2] << 16) | ((uint32_t)(uint8_t)p[3] << 24));
+}
+static void nameBlocks(const char *name, int32_t out[4]) {
+    char tmp[16] = {};
+    if (name) for (int i = 0; i < 15 && name[i]; i++) tmp[i] = name[i];
+    for (int i = 0; i < 4; i++) out[i] = nameWord(tmp + i * 4);
+}
+static bool slotEmpty(const volatile int32_t *slot) {return !slot[0] && !slot[1] && !slot[2] && !slot[3];}
+static void noteUnknownKeys(OSDictionary *dictionary) {
+    volatile int32_t *diag = native_backlight_diag;
+    diag[17] = (int32_t)dictionary->getCount();
+    if (!slotEmpty(&diag[12])) return;
+    OSPtr<OSCollectionIterator> it = OSCollectionIterator::withCollection(dictionary);
+    if (!it) return;
+    while (OSObject *key = it->getNextObject()) {
+        OSString *name = OSDynamicCast(OSString, key);
+        const char *text = name ? name->getCStringNoCopy() : nullptr;
+        int32_t words[4];
+        nameBlocks(text && text[0] ? text : "<unnamed>", words);
+        if (slotEmpty(&diag[8])) {
+            for (int i = 0; i < 4; i++) diag[8 + i] = words[i];
+        } else if (diag[8] != words[0] || diag[9] != words[1] || diag[10] != words[2] || diag[11] != words[3]) {
+            for (int i = 0; i < 4; i++) diag[12 + i] = words[i];
+            break;
+        }
+    }
+}
 // Xiaomi Pad 6 Pro (liuqin, SM8475): single Kinetic KTZ8866 at I2C 0x11 on i2c1@984000 (QUPv3 wrap0 SE1, GIC_SPI 602).
 constexpr uint64_t kGcc = 0x100000, kGccMapSize = 0x70000, kSeA = 0x984000;
 constexpr uint64_t kTlmm = 0x0f100000;
@@ -206,11 +237,11 @@ class ShengBacklight : public IOService {
             break;
         case StepWriteEn:
             if (e.sending > 0) {
-                if (ok) e.ledOn = true;
+                if (ok) {e.ledOn = true; native_backlight_diag[5] = 1 | (e.blEnKnown ? 2 : 0);}
                 rc = geni_i2c_start_write(&e.bus, kBrtLsb, (uint8_t)(e.sending & 7));
                 e.step = StepWriteLsb;
             } else {
-                if (ok) e.ledOn = false;
+                if (ok) {e.ledOn = false; native_backlight_diag[5] = (e.blEnKnown ? 2 : 0);}
                 e.written = 0;
                 if (ok) native_backlight_stats[2] = 0;
             }
@@ -602,6 +633,7 @@ public:
             if (milliseconds > 5000) milliseconds = 5000;
         } else {
             native_backlight_diag[3] = native_backlight_diag[3] + 1;
+            noteUnknownKeys(dictionary);
             return kIOReturnSuccess;
         }
         bump(1);
