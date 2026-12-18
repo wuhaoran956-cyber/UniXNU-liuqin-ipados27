@@ -13,7 +13,7 @@ an inactive fatal cap so icon caches finish rendering and persist to disk.
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
-@@ -3270,6 +3270,17 @@
+@@ -3270,6 +3270,16 @@
  		options |= MEMLIMIT_INACTIVE_FATAL;
  	}
  
