@@ -62,7 +62,6 @@ static void nameBlocks(const char *name, int32_t out[4]) {
     if (name) for (int i = 0; i < 15 && name[i]; i++) tmp[i] = name[i];
     for (int i = 0; i < 4; i++) out[i] = nameWord(tmp + i * 4);
 }
-static bool slotEmpty(const volatile int32_t *slot) {return !slot[0] && !slot[1] && !slot[2] && !slot[3];}
 static int32_t valueKind(OSObject *value) {
     return !value ? 0 : OSDynamicCast(OSNumber, value) ? 1 : OSDynamicCast(OSString, value) ? 2 : OSDynamicCast(OSData, value) ? 3 :
            OSDynamicCast(OSDictionary, value) ? 4 : OSDynamicCast(OSArray, value) ? 5 : 6;
@@ -70,22 +69,27 @@ static int32_t valueKind(OSObject *value) {
 static void noteUnknownKeys(OSDictionary *dictionary) {
     volatile int32_t *diag = native_backlight_diag;
     diag[17] = (int32_t)dictionary->getCount();
-    if (!slotEmpty(&diag[12])) return;
     OSCollectionIterator *it = OSCollectionIterator::withCollection(dictionary);
     if (!it) return;
-    while (OSObject *key = it->getNextObject()) {
+    if (OSObject *key = it->getNextObject()) {
         OSString *name = OSDynamicCast(OSString, key);
         const char *text = name ? name->getCStringNoCopy() : nullptr;
         int32_t words[4];
         nameBlocks(text && text[0] ? text : "<unnamed>", words);
-        if (slotEmpty(&diag[8])) {
-            for (int i = 0; i < 4; i++) diag[8 + i] = words[i];
-            if (name) diag[18] = valueKind(dictionary->getObject(name));
-        } else if (diag[8] != words[0] || diag[9] != words[1] || diag[10] != words[2] || diag[11] != words[3]) {
-            for (int i = 0; i < 4; i++) diag[12 + i] = words[i];
-            if (name) diag[19] = valueKind(dictionary->getObject(name));
-            break;
+        for (int i = 0; i < 4; i++) diag[8 + i] = words[i];
+        OSObject *value = name ? dictionary->getObject(name) : nullptr;
+        diag[18] = valueKind(value);
+        if (OSNumber *num = OSDynamicCast(OSNumber, value)) {
+            const uint64_t v = num->unsigned64BitValue();
+            diag[20] = (int32_t)(uint32_t)v;
+            diag[21] = (int32_t)(uint32_t)(v >> 32);
+        } else {
+            diag[20] = 0;
+            diag[21] = 0;
         }
+        if (name && name->isEqualTo("DisplayBrightness")) diag[22] = diag[22] + 1;
+        else if (name && name->isEqualTo("CompensationTweak")) diag[23] = diag[23] + 1;
+        else diag[24] = diag[24] + 1;
     }
     it->release();
 }

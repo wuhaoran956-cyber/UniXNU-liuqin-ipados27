@@ -354,7 +354,7 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &native_backlight_request ? native_backlight_request[0] : 0);
     at = put_line(out, at, cap, row);
     snprintf(row, sizeof row,
-             "[bl keys] %08x %08x %08x %08x | %08x %08x %08x %08x cnt=%d kind=%d/%d",
+             "[bl keys] %08x %08x %08x %08x | %08x %08x %08x %08x cnt=%d kind=%d/%d v=%08x%08x c=%d/%d/%d",
              (unsigned)(&native_backlight_diag ? native_backlight_diag[8] : 0),
              (unsigned)(&native_backlight_diag ? native_backlight_diag[9] : 0),
              (unsigned)(&native_backlight_diag ? native_backlight_diag[10] : 0),
@@ -365,7 +365,12 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              (unsigned)(&native_backlight_diag ? native_backlight_diag[15] : 0),
              &native_backlight_diag ? native_backlight_diag[17] : 0,
              &native_backlight_diag ? native_backlight_diag[18] : 0,
-             &native_backlight_diag ? native_backlight_diag[19] : 0);
+             &native_backlight_diag ? native_backlight_diag[19] : 0,
+             &native_backlight_diag ? (unsigned)native_backlight_diag[21] : 0,
+             &native_backlight_diag ? (unsigned)native_backlight_diag[20] : 0,
+             &native_backlight_diag ? native_backlight_diag[22] : 0,
+             &native_backlight_diag ? native_backlight_diag[23] : 0,
+             &native_backlight_diag ? native_backlight_diag[24] : 0);
     at = put_line(out, at, cap, row);
 
     snprintf(row, sizeof row,
