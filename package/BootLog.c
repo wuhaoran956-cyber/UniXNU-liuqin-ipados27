@@ -83,6 +83,10 @@ extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
+extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
+extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
+extern void sheng_thermal_sample(void) __attribute__((weak_import));
 extern volatile uint32_t native_board_clock[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_tdm[5] __attribute__((weak_import));
@@ -392,6 +396,22 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &native_board_clock ? native_board_clock[7] : 0u);
     at = put_line(out, at, cap, row);
 
+    if (&native_charger_stats && &native_charger_auth_stats && &native_battery_stats && native_battery_stats[0] > 0) {
+        const volatile int32_t *c = native_charger_stats;
+        snprintf(row, sizeof row,
+                 "[chg] on=%d type=%d adp=%d real=%d lim=%d max=%d mv=%d ma=%d st=%d ct=%d th=%d chg=%d w=%d fl=0x%x sets=%d tries=%d port=%d res=%d",
+                 c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12],
+                 (unsigned)c[13], (unsigned)(c[14] & 0xff), (unsigned)((c[14] >> 8) & 0xff),
+                 (unsigned)((c[14] >> 16) & 0xff), c[15]);
+        at = put_line(out, at, cap, row);
+        const volatile int32_t *a = native_charger_auth_stats;
+        snprintf(row, sizeof row,
+                 "[auth] st=%d gen=%d res=%d last=%d gv=0x%x av=0x%x pend=0x%x rd=%d wr=%d err=%d to=%d retry=%d host=%d diag=0x%x",
+                 a[0], a[1], a[2], a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6],
+                 a[7], a[8], a[9], a[10], a[11], a[12], (unsigned)a[13]);
+        at = put_line(out, at, cap, row);
+    }
+
     if (&native_dpu_stats && native_dpu_stats[0]) {
         const uint32_t frames = native_dpu_stats[6] - native_dpu_stats[5];
         const uint32_t us = native_dpu_stats[18], period = native_dpu_stats[19];
@@ -439,6 +459,12 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
                  native_battery_raw[3], native_battery_raw[4], native_battery_raw[5],
                  native_battery_raw[6], (uint32_t)native_battery_raw[7]);
         at = put_line(out, at, cap, row);
+    }
+
+    if (&sheng_thermal_row) {
+        if (&sheng_thermal_sample) sheng_thermal_sample();
+        for (unsigned ti = 0; ti < 3; ++ti)
+            if (sheng_thermal_row(ti, row, sizeof row)) at = put_line(out, at, cap, row);
     }
 
     if (&native_audio_stats && native_audio_stats[0]) {
