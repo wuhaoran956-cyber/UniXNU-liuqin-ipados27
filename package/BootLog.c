@@ -87,6 +87,12 @@ extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern void sheng_thermal_sample(void) __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_stage __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_boosts __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_frame[2] __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_throttle[9] __attribute__((weak_import));
+extern volatile uint32_t native_cpufreq_ramp[9] __attribute__((weak_import));
 extern volatile uint32_t native_board_clock[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_tdm[5] __attribute__((weak_import));
@@ -451,6 +457,23 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &armcpu_core_sgi ? armcpu_core_sgi[4] : 0u, &armcpu_core_sgi ? armcpu_core_sgi[5] : 0u,
              &armcpu_core_sgi ? armcpu_core_sgi[6] : 0u, &armcpu_core_sgi ? armcpu_core_sgi[7] : 0u);
     at = put_line(out, at, cap, row);
+
+    if (&native_cpufreq_gov && &native_cpufreq_stage) {
+        const volatile uint32_t *g = native_cpufreq_gov;
+        snprintf(row, sizeof row, "[cpugov] st=%u boost=%u frame=%u/%u d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u",
+                 native_cpufreq_stage,
+                 &native_cpufreq_boosts ? native_cpufreq_boosts : 0u,
+                 &native_cpufreq_frame ? native_cpufreq_frame[0] : 0u, &native_cpufreq_frame ? native_cpufreq_frame[1] : 0u,
+                 g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8]);
+        at = put_line(out, at, cap, row);
+        if (&native_cpufreq_throttle && &native_cpufreq_ramp) {
+            const volatile uint32_t *t = native_cpufreq_throttle, *r = native_cpufreq_ramp;
+            snprintf(row, sizeof row, "[cpu thr] d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u | ramp d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u",
+                     t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8],
+                     r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+            at = put_line(out, at, cap, row);
+        }
+    }
 
     if (&native_battery_raw && native_battery_raw[7]) {
         snprintf(row, sizeof row,
