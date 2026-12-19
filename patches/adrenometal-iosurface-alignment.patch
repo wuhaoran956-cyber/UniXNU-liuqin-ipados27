@@ -1,0 +1,36 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4530,11 +4530,11 @@
+ - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)format {
+  return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),format);
+ }
+-// SPI: the row alignment a read-only texture over an IOSurface needs. Answered unasked it was 0 (a divisor for its callers); the linear
+-// texture alignment of the widest common format is the same rule this GPU applies to any linear image.
+-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {
+- return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),MTLPixelFormatRGBA16Float);
+-}
++// SPI: the row alignment a texture over an IOSurface needs. QuartzCore checks every surface it composites against this value; the
++// base class's 64 rejected surfaces whose rows are only 32 or 16 bytes aligned (450x720 BGRA8, 1824 bytes per row: "Row bytes
++// (1824) not 64 aligned"). Metal's minimum is 16; the runtime copies pitches its linear image cannot take (check_over).
++- (NSUInteger)iosurfaceTextureAlignmentBytes {return 16;}
++- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {return 16;}
+ - (uint64_t)registryID {return gRegistryID;}
+ - (NSUInteger)maxBufferLength {return nmb_device_max_buffer_length(gDevice);}
+ - (BOOL)hasUnifiedMemory {return YES;}
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -1076,8 +1076,12 @@
+         }
+         "supportsYCBCRFormats12" => format_supported(PixelFormat::YCBCR124202P) as u64,
+         "supportsYCBCRPackedFormats12" => format_supported(PixelFormat::YCBCR124202PPACKED) as u64,
++        // iOS QuartzCore validates linear texture alignment against Apple iOS GPU bounds (<= 64 B) and skips compositing
++        // surfaces whose row pitch is not a multiple of the advertised alignment; the runtime's own check_over still copies
++        // pitches its hardware linear image cannot take.
+         "minimumLinearTextureAlignmentForPixelFormat:" => d
+             .minimum_linear_texture_alignment_for_pixel_format(raw::<PixelFormat>(arg, "pixel format")?)
++            .map(|v| if cfg!(target_os = "ios") { v.clamp(16, 64) } else { v })
+             .map_err(e("minimum linear texture alignment"))?,
+         "supportsTextureSampleCount:" => gap(p.supports_texture_sample_count(arg))?,
+         "supportsVertexAmplificationCount:" => gap(p.supports_vertex_amplification_count(arg))?,
