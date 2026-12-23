@@ -23,6 +23,7 @@ on:
         options:
           - macos-15
           - macos-26
+          - macos-26-intel
 
 permissions:
   contents: read
@@ -132,6 +133,22 @@ jobs:
 
       - name: Install host tools
         run: |
+          if [ "$(uname -m)" = x86_64 ]; then
+            cd "$RUNNER_TEMP"
+            curl --retry 3 -fLsS https://conda.anaconda.org/conda-forge/osx-64/micromamba-2.10.0-0.tar.bz2 -o mm.tar.bz2
+            echo "17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838  mm.tar.bz2" | shasum -a 256 -c -
+            tar -xjf mm.tar.bz2 bin/micromamba
+            export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/micromamba"
+            ./bin/micromamba create -y -p "$RUNNER_TEMP/host-tools" --override-channels -c conda-forge lld=20 llvm-tools=20 shaderc glslang spirv-tools dtc nasm bison unifdef
+            curl --retry 3 -fLsS https://github.com/blacktop/ipsw/releases/download/v3.1.762/ipsw_3.1.762_macOS_x86_64.tar.gz -o ipsw.tar.gz
+            echo "14ba21b87f3eb720dc6df42c02c40e85ab58c506053ea7a147215182c1d3d7c0  ipsw.tar.gz" | shasum -a 256 -c -
+            tar -xzf ipsw.tar.gz -C "$RUNNER_TEMP/host-tools/bin" ipsw
+            brew install mtools
+            echo "$RUNNER_TEMP/host-tools/bin" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/host-tools/bin:$PATH"
+            for tool in ipsw llvm-objcopy ld.lld mcopy glslc dtc bison nasm; do command -v "$tool"; done
+            exit 0
+          fi
           brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
