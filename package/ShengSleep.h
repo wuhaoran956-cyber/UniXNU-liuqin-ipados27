@@ -10,6 +10,8 @@
 // The press that woke the system and its release are not reported to macOS. Host-tested by tests/sheng_sleep_host.c.
 #ifndef SHENG_SLEEP_H
 #define SHENG_SLEEP_H
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define SHENG_SLEEP_GPIO_COUNT 210u
@@ -85,6 +87,168 @@ static inline const char *sheng_sleep_woke_by(uint32_t armcpu_reason, int source
     if (source == ShengWakePower) return "power";
     if (armcpu_reason == SHENG_SLEEP_ARMCPU_TIMER) return "timer";
     return armcpu_reason == SHENG_SLEEP_ARMCPU_STORM ? "storm" : "nothing";
+}
+
+/* ---- Parameterized multi-range TLMM sleep/observe layer (SM8475 liuqin & SM8550 sheng) ---- */
+#define SS_TLMM_STRIDE          0x1000u
+#define SS_REG_CFG              0x0u
+#define SS_REG_IO               0x4u
+#define SS_REG_INTR_CFG         0x8u
+#define SS_REG_INTR_STATUS      0xCu
+
+#define SS_INTR_ENABLE          SHENG_SLEEP_INTR_ENABLE
+#define SS_INTR_TARGET_SHIFT    5u
+#define SS_INTR_TARGET_MASK     (7u << SS_INTR_TARGET_SHIFT)
+#define SS_INTR_TARGET_KPSS     SHENG_SLEEP_TARGET_AP
+
+#define SS_GPIO_NONE            (-1)
+#define SS_MAX_RANGES           4u
+#define SS_MAX_HALL             2u
+#define SS_MAX_GPIO             256u
+
+typedef struct { uint16_t first, last; } ss_range_t; /* inclusive */
+
+typedef struct {
+    const char *name;
+    uint64_t    tlmm_base;
+    uint64_t    tlmm_size;
+    uint32_t    tlmm_intid;          /* GIC INTID of TLMM summary IRQ */
+    uint32_t    spmi_intid;          /* GIC INTID of SPMI arbiter IRQ */
+    uint16_t    ngpio;
+    uint8_t     nranges;
+    ss_range_t  reserved[SS_MAX_RANGES];
+    int16_t     hall_gpio[SS_MAX_HALL]; /* SS_GPIO_NONE = absent */
+} ss_platform_t;
+
+static inline const ss_platform_t *ss_platform_sheng(void)
+{
+    static const ss_platform_t p = {
+        "sheng-sm8550", 0x0f100000ull, 0x300000ull,
+        SHENG_SLEEP_LID_INTID, SHENG_SLEEP_POWER_INTID,
+        210u, 1u, { { 36u, 39u } }, { 171, SS_GPIO_NONE }
+    };
+    return &p;
+}
+
+/* Verified from live Android FDT (/sys/firmware/fdt) & active liuqin drivers (TouchBoard.h, ButtonProbe.cpp):
+ *   pinctrl@f000000 (qcom,cape-pinctrl): GPIO tile starts at 0x0f100000 (0xf000000 + 0x100000), stride 0x1000
+ *   interrupts=<0 0xd0 4> (SPI 208 / INTID 240)
+ *   qcom,gpios-reserved = <28 29 30 31 36 37 38 39> (TWO disjoint ranges; accessing any aborts)
+ *   qcom,spmi@c42d000: interrupts-extended=<&pdc 1 4>, PDC base 0x1e0 -> SPI 481 (INTID 513)
+ *   hall_n_pin = GPIO 10, hall_s_pin = GPIO 23. */
+static inline const ss_platform_t *ss_platform_liuqin(void)
+{
+    static const ss_platform_t p = {
+        "liuqin-sm8475", 0x0f100000ull, 0x300000ull,
+        240u, 513u,
+        210u, 2u,
+        { { 28u, 31u }, { 36u, 39u } },
+        { 10, 23 }
+    };
+    return &p;
+}
+
+static inline bool ss_pin_usable(const ss_platform_t *p, unsigned pin)
+{
+    unsigned i;
+    if (p == NULL || pin >= p->ngpio || pin >= SS_MAX_GPIO)
+        return false;
+    for (i = 0; i < p->nranges && i < SS_MAX_RANGES; i++)
+        if (pin >= p->reserved[i].first && pin <= p->reserved[i].last)
+            return false;
+    return true;
+}
+
+static inline bool ss_pin_is_hall(const ss_platform_t *p, unsigned pin)
+{
+    unsigned i;
+    if (p == NULL) return false;
+    for (i = 0; i < SS_MAX_HALL; i++)
+        if (p->hall_gpio[i] != SS_GPIO_NONE && (int)pin == p->hall_gpio[i])
+            return true;
+    return false;
+}
+
+typedef struct {
+    void     *ctx;
+    uint32_t (*rd)(void *ctx, uint32_t off);
+    void     (*wr)(void *ctx, uint32_t off, uint32_t val);
+} ss_mmio_t;
+
+#define SS_F_OBSERVE    (1u << 0)   /* liuqin-sleep-obs=1: never write hardware */
+#define SS_F_HALL_WAKE  (1u << 1)   /* keep hall pins armed across sleep */
+
+typedef struct {
+    const ss_platform_t *plat;
+    ss_mmio_t  io;
+    uint32_t   flags;
+    uint32_t   writes_blocked;
+    uint32_t   saved[SS_MAX_GPIO];
+    uint8_t    masked[SS_MAX_GPIO / 8u];
+} ss_ctx_t;
+
+static inline void ss_init(ss_ctx_t *c, const ss_platform_t *p, ss_mmio_t io, uint32_t flags)
+{
+    size_t i;
+    c->plat = p;
+    c->io = io;
+    c->flags = flags;
+    c->writes_blocked = 0;
+    for (i = 0; i < SS_MAX_GPIO; i++) c->saved[i] = 0;
+    for (i = 0; i < sizeof(c->masked); i++) c->masked[i] = 0;
+}
+
+static inline uint32_t ss_off(unsigned pin, uint32_t reg)
+{
+    return (uint32_t)pin * SS_TLMM_STRIDE + reg;
+}
+
+static inline bool ss_rd(ss_ctx_t *c, unsigned pin, uint32_t reg, uint32_t *v)
+{
+    if (!ss_pin_usable(c->plat, pin)) return false;
+    *v = c->io.rd(c->io.ctx, ss_off(pin, reg));
+    return true;
+}
+
+static inline void ss_wr(ss_ctx_t *c, unsigned pin, uint32_t reg, uint32_t v)
+{
+    if (!ss_pin_usable(c->plat, pin)) return;
+    if (c->flags & SS_F_OBSERVE) { c->writes_blocked++; return; }
+    c->io.wr(c->io.ctx, ss_off(pin, reg), v);
+}
+
+static inline bool ss_is_masked(const ss_ctx_t *c, unsigned pin)
+{
+    return (c->masked[pin >> 3] >> (pin & 7u)) & 1u;
+}
+
+static inline unsigned ss_sleep_mask(ss_ctx_t *c)
+{
+    unsigned pin, n = 0;
+    for (pin = 0; pin < c->plat->ngpio && pin < SS_MAX_GPIO; pin++) {
+        uint32_t v, tgt;
+        if (!ss_rd(c, pin, SS_REG_INTR_CFG, &v)) continue;
+        tgt = (v & SS_INTR_TARGET_MASK) >> SS_INTR_TARGET_SHIFT;
+        if (tgt != SS_INTR_TARGET_KPSS || !(v & SS_INTR_ENABLE)) continue;
+        if ((c->flags & SS_F_HALL_WAKE) && ss_pin_is_hall(c->plat, pin)) continue;
+        c->saved[pin] = v;
+        c->masked[pin >> 3] |= (uint8_t)(1u << (pin & 7u));
+        ss_wr(c, pin, SS_REG_INTR_CFG, v & ~SS_INTR_ENABLE);
+        n++;
+    }
+    return n;
+}
+
+static inline unsigned ss_wake_restore(ss_ctx_t *c)
+{
+    unsigned pin, n = 0;
+    for (pin = 0; pin < c->plat->ngpio && pin < SS_MAX_GPIO; pin++) {
+        if (!ss_is_masked(c, pin)) continue;
+        ss_wr(c, pin, SS_REG_INTR_CFG, c->saved[pin]);
+        c->masked[pin >> 3] &= (uint8_t)~(1u << (pin & 7u));
+        n++;
+    }
+    return n;
 }
 
 #endif

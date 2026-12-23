@@ -31,6 +31,7 @@ static IOService *activeLegacyDisplay;
 // The pulse is permanently closed before any system-frame copy.
 static IOMemoryMap *diagnosticAnchorMapping;
 extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) __attribute__((weak_import));
+extern "C" void sheng_display_standby_notify(bool off) __attribute__((weak_import));
 static IORegistryEntry *unitScaleChosen;
 static bool unitScaleAdded,unitRotationAdded;
 static void finishUnitScalePolicy(bool keep) {
@@ -129,6 +130,8 @@ void native_legacy_pm_observed(unsigned stage,IOReturn status,unsigned long ordi
     native_legacy_pm_stage=stage;native_legacy_pm_status=status;native_legacy_pm_ordinal=(uint32_t)ordinal;
     native_legacy_pm_calls=native_legacy_pm_calls+1;
     if(stage==3)native_legacy_pm_callbacks=native_legacy_pm_callbacks+1;
+    if(stage==3 && status==kIOReturnSuccess && &sheng_display_standby_notify)
+        sheng_display_standby_notify(ordinal==0);
 }
 __attribute__((noinline)) void native_legacy_swap_validation_checkpoint(bool,unsigned,const void *,const void *) {__asm__ volatile("" ::: "memory");}
 // Last rejected swap request, copied from the original request layout the validator reads (offsets
@@ -184,6 +187,7 @@ void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uin
     native_legacy_frame_count=n+1;
     if(n<NATIVE_LEGACY_FRAMES)
         printf("sheng-fb: frame %u kind %u: %llu lit pixels in (%llu,%llu)-(%llu,%llu)\n",n,kind,count,minx,miny,maxx,maxy);
+    if(&sheng_display_standby_notify)sheng_display_standby_notify(kind==1);
 }
 volatile uint32_t native_legacy_frame_colors[8][4];
 volatile uint64_t native_legacy_frame_color_counts[8][4],native_legacy_frame_color_other[8];
@@ -287,6 +291,7 @@ __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,c
     }
 }
 bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *memory,uint64_t stride,uint32_t width,uint32_t height,uint32_t format) {
+    if(&sheng_display_standby_notify)sheng_display_standby_notify(false);
     return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter,display,memory,stride,width,height,format);
 }
 void native_legacy_gpu_fallback_observed(int status) {

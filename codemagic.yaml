@@ -1,0 +1,255 @@
+workflows:
+  liuqin-ipados27-full:
+    name: "liuqin iPadOS 27.0.1 full build (boot.img)"
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.6
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        HOMEBREW_NO_ENV_HINTS: "1"
+        WORK_ROOT: "/Users/builder/unixnu-work"
+        CACHE_ROOT: "/Users/builder/.unixnu-cache"
+        UNIXNU_DEVICE: "/Users/builder/unixnu-work/device"
+        UNIXNU_UEFI: "/Users/builder/unixnu-work/uefi-sheng"
+    cache:
+      cache_paths:
+        - /Users/builder/.unixnu-cache
+    scripts:
+      - name: Select Xcode & stage workspace
+        script: |
+          set -eo pipefail
+          XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode-26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$XCODE_DIR" ]; then
+            XCODE_DIR=$(xcode-select -p)
+          fi
+          echo "DEVELOPER_DIR=$XCODE_DIR" >> "$CM_ENV"
+          echo "Using DEVELOPER_DIR=$XCODE_DIR"
+          mkdir -p "$WORK_ROOT" "$CACHE_ROOT"
+          rm -rf "$WORK_ROOT/device" "$WORK_ROOT/UniXNU-sm8475-common"
+          # Copy the checkout into $WORK_ROOT/device (real directory, not a symlink) so
+          # relative paths like ../UniXNU-sm8475-common resolve to $WORK_ROOT instead of /Users/builder.
+          cp -R "$CM_BUILD_DIR" "$WORK_ROOT/device"
+          rm -rf "$WORK_ROOT/device/.git"
+          cp -R "$WORK_ROOT/device/soc/sm8475" "$WORK_ROOT/UniXNU-sm8475-common"
+          ls -ld "$WORK_ROOT/device" "$WORK_ROOT/UniXNU-sm8475-common"
+          df -h "$WORK_ROOT"
+
+      - name: Check out UniXNU, uefi-sheng & apply device patches
+        script: |
+          set -eo pipefail
+          cd "$WORK_ROOT"
+          rm -rf UniXNU uefi-sheng
+          git clone --recursive https://github.com/UniXNU/UniXNU.git UniXNU
+          git -C UniXNU checkout 8542980d02b4d2cc5c32ee3542de1760b2562aac
+          git -C UniXNU submodule update --init --recursive
+          cd UniXNU
+          shopt -s nullglob
+          for patch in ../device/patches/unixnu/*.patch; do
+            echo "Applying $(basename "$patch")"
+            git apply "$patch"
+          done
+          for patch in "$WORK_ROOT/device/patches/adrenometal/"*.patch; do
+            echo "Applying AdrenoMetal $(basename "$patch")"
+            git -C drivers/AdrenoMetal apply "$patch"
+          done
+          cd "$WORK_ROOT"
+          git clone https://github.com/UniXNU/uefi-sheng.git uefi-sheng
+          git -C uefi-sheng checkout b303410c8e401fc9419ae65a024356ed09a438ef
+          cd uefi-sheng
+          git submodule update --init --depth 1 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          cd "$WORK_ROOT"
+          UNIXNU_UEFI="$WORK_ROOT/uefi-sheng" \
+          UNIXNU_DEVICE="$WORK_ROOT/device" \
+          python3 device/scripts/prepare-uefi-overlay.py
+
+      - name: Install host tools & Rust (if runtime cache missed)
+        script: |
+          set -eo pipefail
+          brew tap blacktop/tap || true
+          brew trust blacktop/tap || true
+          brew install python@3.13 llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw ninja
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+          fi
+          export PATH="$(brew --prefix python@3.13)/libexec/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$PATH"
+          echo "PATH=$PATH" >> "$CM_ENV"
+          if [ ! -f "$CACHE_ROOT/runtime-m51/gpuaddon.bin" ] || [ ! -f "$CACHE_ROOT/runtime-m51/owner-trust.bundle" ]; then
+            if ! command -v rustup >/dev/null; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            fi
+            export PATH="$HOME/.cargo/bin:$PATH"
+            echo "PATH=$HOME/.cargo/bin:$PATH" >> "$CM_ENV"
+            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+            rustup run 1.98.0 rustc --version
+          fi
+          python3 --version
+          sw_vers
+          xcode-select -p
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          command -v ipsw || true
+          df -h "$WORK_ROOT"
+
+      - name: Resolve configuration, prepare Data seed & bind UUID
+        script: |
+          set -eo pipefail
+          export PATH="$(brew --prefix python@3.13)/libexec/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
+          cd "$WORK_ROOT/UniXNU"
+          ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
+          ./unixnu fetch -D ../device
+          ./unixnu status --json -D ../device > /tmp/status.json || true
+          mkdir -p build "$CACHE_ROOT/data-seed-v2-200g"
+          if [ -f "$CACHE_ROOT/data-seed-v2-200g/liuqin-data.dbr" ] && [ -f "$CACHE_ROOT/data-seed-v2-200g/liuqin-data.dbr.json" ]; then
+            echo "CACHE HIT: reusing 200 GiB Data seed"
+            cp "$CACHE_ROOT/data-seed-v2-200g/liuqin-data.dbr" build/liuqin-data.dbr
+            cp "$CACHE_ROOT/data-seed-v2-200g/liuqin-data.dbr.json" build/liuqin-data.dbr.json
+          else
+            os_image=$(./unixnu ipsw fetch OS -D ../device | tail -1)
+            test -f "$os_image" || { echo "os_image missing: '$os_image'"; exit 1; }
+            python3 ../device/scripts/build-liuqin-data-seed.py \
+              --unixnu . --os-image "$os_image" \
+              --output build/liuqin-data.dbr --gib 200 --build 24A446 --skip-setup
+            cp build/liuqin-data.dbr build/liuqin-data.dbr.json "$CACHE_ROOT/data-seed-v2-200g/"
+          fi
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          seed = json.loads(Path('build/liuqin-data.dbr.json').read_text())
+          config = Path('../device/configs/liuqin_ipados27_defconfig')
+          text = config.read_text()
+          if 'CONFIG_XNU_OWNER_DATA_MOUNT=y' not in text:
+              text += 'CONFIG_XNU_OWNER_DATA_MOUNT=y\n'
+          value = f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{seed["uuid"]}"'
+          if re.search(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=', text, re.M):
+              text = re.sub(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', value, text, flags=re.M)
+          else:
+              text += value + '\n'
+          config.write_text(text)
+          print('Bound Data UUID', seed['uuid'], 'seed bytes', seed['bytes'])
+          PY
+          ./unixnu defconfig liuqin_ipados27_defconfig -D ../device
+
+      - name: Build DTB, fetch Wi-Fi sources & build arm64e kernel/prelink
+        script: |
+          set -eo pipefail
+          export PATH="$(brew --prefix python@3.13)/libexec/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
+          cd "$WORK_ROOT/device"
+          python3 scripts/build-liuqin-dtb.py
+          cd "$WORK_ROOT"
+          rm -rf ath12k-shared linux-ath11k
+          git init --quiet ath12k-shared
+          git -C ath12k-shared remote add origin "https://github.com/UniXNU/Ath12kWifi.git"
+          git -C ath12k-shared fetch --quiet --depth 1 origin 61c3fac122ccfdc54c4adc70eae93c545918928c
+          git -C ath12k-shared checkout --quiet FETCH_HEAD
+          git clone --depth 1 --branch v7.0.14 --filter=blob:none --sparse https://github.com/gregkh/linux.git linux-ath11k
+          git -C linux-ath11k sparse-checkout set \
+            drivers/net/wireless/ath \
+            drivers/bus/mhi \
+            drivers/soc/qcom \
+            include/linux \
+            include/net \
+            include/uapi/linux \
+            include/kunit \
+            include/crypto \
+            lib
+          cd "$WORK_ROOT/UniXNU"
+          if ! LIUQIN_ATH12K_SHARED="$WORK_ROOT/ath12k-shared" \
+            LIUQIN_LINUX_ATH11K="$WORK_ROOT/linux-ath11k" \
+            ./unixnu build kernel -D ../device; then
+            BOOTLOG=$(find out/liuqin -name 'kernel-bootstrap.log' | head -1 || true)
+            if [ -n "$BOOTLOG" ]; then
+              echo "=== kernel-bootstrap.log errors ==="
+              grep -niE "error:|fatal error|Error [0-9]|failed|undefined|not found|No such" "$BOOTLOG" | tail -n 80 || true
+            fi
+            exit 1
+          fi
+          LOG=$(find out/liuqin -name prelink.log | head -1 || true)
+          if [ -n "$LOG" ]; then
+            echo "== $LOG"
+            tail -n 20 "$LOG" || true
+          fi
+
+      - name: Build EFI package & UEFI firmware
+        script: |
+          set -eo pipefail
+          export PATH="$(brew --prefix python@3.13)/libexec/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
+          cd "$WORK_ROOT/UniXNU"
+          ./unixnu build package -D ../device
+          ./unixnu build firmware -D ../device --uefi ../uefi-sheng
+
+      - name: Build runtime, payload.img & boot.img
+        script: |
+          set -eo pipefail
+          export PATH="$(brew --prefix python@3.13)/libexec/bin:$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$HOME/.cargo/bin:$PATH"
+          cd "$WORK_ROOT/UniXNU"
+          CACHE_DIR="$CACHE_ROOT/runtime-m51"
+          TREE_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/tree"
+          EXTRA_ARGS=()
+          mkdir -p "$CACHE_DIR"
+          if [ -f "$CACHE_DIR/gpuaddon.bin" ] && [ -f "$CACHE_DIR/owner-trust.bundle" ]; then
+            echo "CACHE HIT: reusing prebuilt Turnip/Metal gpuaddon.bin & owner-trust.bundle"
+            if [ -d "$CACHE_DIR/appsync-signer" ]; then
+              mkdir -p "$TREE_DIR/.cache"
+              rm -rf "$TREE_DIR/.cache/appsync-signer"
+              cp -R "$CACHE_DIR/appsync-signer" "$TREE_DIR/.cache/appsync-signer"
+            fi
+            AUDIO_DIR="build/liuqin-audio-hal"
+            rm -rf "$AUDIO_DIR"
+            python3 ../device/scripts/build-sheng-audio-hal.py "$AUDIO_DIR" arm64e-apple-ios27.0
+            python3 scripts/addon-add-dir.py "$CACHE_DIR/gpuaddon.bin" "$AUDIO_DIR/gpuaddon.bin" audio/ShengAudio.driver "$AUDIO_DIR/ShengAudio.driver"
+            AUDIO_CDHASH=$(python3 -c 'import json; print(json.load(open("build/liuqin-audio-hal/trust.json"))["cdhash"])')
+            python3 scripts/trust-append-module.py "$CACHE_DIR/owner-trust.bundle" "$AUDIO_DIR/owner-trust.bundle" "$AUDIO_CDHASH"
+            EXTRA_ARGS+=(--gpu-addon "$AUDIO_DIR/gpuaddon.bin" --owner-trust-cache "$AUDIO_DIR/owner-trust.bundle")
+          fi
+          ./unixnu build payload -D ../device --uefi ../uefi-sheng \
+            --unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-0x84750A0B0C0D0001}" \
+            --data-ramdisk build/liuqin-data.dbr \
+            "${EXTRA_ARGS[@]}"
+          if [ ! -f "$CACHE_DIR/gpuaddon.bin" ] || [ ! -f "$CACHE_DIR/owner-trust.bundle" ]; then
+            RT_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/runtime"
+            mkdir -p "$CACHE_DIR"
+            cp "$RT_DIR/gpuaddon.bin" "$CACHE_DIR/gpuaddon.bin"
+            if [ -f "$RT_DIR/appsync-owner-trust.bundle" ]; then
+              cp "$RT_DIR/appsync-owner-trust.bundle" "$CACHE_DIR/owner-trust.bundle"
+            else
+              cp "$RT_DIR/owner-trust.bundle" "$CACHE_DIR/owner-trust.bundle"
+            fi
+            if [ -d "$TREE_DIR/.cache/appsync-signer" ]; then
+              rm -rf "$CACHE_DIR/appsync-signer"
+              cp -R "$TREE_DIR/.cache/appsync-signer" "$CACHE_DIR/appsync-signer"
+            fi
+            ls -lh "$CACHE_DIR"
+          fi
+          ./unixnu bootimg -D ../device --uefi ../uefi-sheng \
+            --dtb ../device/build/liuqin/liuqin.dtb
+          ls -lh out/liuqin/*/*/boot/boot.img
+          shasum -a 256 out/liuqin/*/*/boot/boot.img
+
+      - name: Collect artifacts & clean Apple inputs
+        script: |
+          set -eo pipefail
+          OUT_DIR="$CM_BUILD_DIR/cm-artifacts"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR/logs"
+          cd "$WORK_ROOT/UniXNU"
+          BOOT=$(find out/liuqin -path '*/boot/boot.img' | head -1)
+          test -n "$BOOT" || { echo "no boot.img"; exit 1; }
+          cp "$BOOT" "$OUT_DIR/boot.img"
+          for f in $(find out/liuqin -name 'payload.json' -o -name 'kernel.json' | sort); do
+            cp "$f" "$OUT_DIR/"
+          done
+          [ -f build/liuqin-data.dbr.json ] && cp build/liuqin-data.dbr.json "$OUT_DIR/"
+          find out/liuqin -path '*/logs/*.log' -exec cp {} "$OUT_DIR/logs/" \; 2>/dev/null || true
+          [ -f /tmp/status.json ] && cp /tmp/status.json "$OUT_DIR/logs/status.json" || true
+          ls -lh "$OUT_DIR" "$OUT_DIR/logs"
+          shasum -a 256 "$OUT_DIR/boot.img" | tee "$OUT_DIR/SHA256SUMS.txt"
+          rm -rf "$WORK_ROOT/UniXNU/out/ipsw" "$WORK_ROOT/UniXNU/out/feeds"
+    artifacts:
+      - cm-artifacts/boot.img
+      - cm-artifacts/*.json
+      - cm-artifacts/logs/*.log
+      - cm-artifacts/SHA256SUMS.txt

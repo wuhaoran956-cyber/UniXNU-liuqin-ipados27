@@ -159,6 +159,44 @@ def main():
     (gen / 'core.c').unlink()
     (gen / 'core.c').write_text(core.replace(needle, replacement))
 
+    # Route all WCN6855 REO hash buckets to SW1 (reo_dst_ring[0]) so single-queue
+    # polling never delivers one TCP flow out of order across 4 REO rings.
+    hw_src = (source / 'hw.c').read_text()
+    reo_old = (
+        'static void ath11k_hw_wcn6855_reo_setup(struct ath11k_base *ab)\n'
+        '{\n'
+        '\tu32 reo_base = HAL_SEQ_WCSS_UMAC_REO_REG;\n'
+        '\tu32 val;\n'
+        '\t/* Each hash entry uses four bits to map to a particular ring. */\n'
+        '\tu32 ring_hash_map = HAL_HASH_ROUTING_RING_SW1 << 0 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW2 << 4 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW3 << 8 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW4 << 12 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 16 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW2 << 20 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW3 << 24 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW4 << 28;'
+    )
+    reo_new = (
+        'static void ath11k_hw_wcn6855_reo_setup(struct ath11k_base *ab)\n'
+        '{\n'
+        '\tu32 reo_base = HAL_SEQ_WCSS_UMAC_REO_REG;\n'
+        '\tu32 val;\n'
+        '\t/* Route all 16 REO hash buckets to SW1 (reo_dst_ring[0]) to prevent cross-ring TCP reordering. */\n'
+        '\tu32 ring_hash_map = HAL_HASH_ROUTING_RING_SW1 << 0 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 4 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 8 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 12 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 16 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 20 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 24 |\n'
+        '\t\tHAL_HASH_ROUTING_RING_SW1 << 28;'
+    )
+    if hw_src.count(reo_old) != 1:
+        raise RuntimeError(f'ath11k WCN6855 REO hash map ABI differs (count={hw_src.count(reo_old)})')
+    (gen / 'hw.c').unlink()
+    (gen / 'hw.c').write_text(hw_src.replace(reo_old, reo_new))
+
     mac = (shared / 'src/nw_mac80211.c').read_text()
     mac += r"""
 struct ieee80211_sta *ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw, const u8 *addr, const u8 *local) {
@@ -273,6 +311,84 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) { i
     assert 'g_ops->link_info_changed(' in sta and 'g_ops->vif_cfg_changed(' in sta
     sta = sta.replace('g_ops->link_info_changed(', 'nw_link_info_changed(')
     sta = sta.replace('g_ops->vif_cfg_changed(', 'nw_vif_cfg_changed(')
+
+    # 1) Advertise WMM Information Element in AssocReq after HT/VHT IEs (standard
+    #    802.11 IE ordering: HT=45, VHT=191, Vendor/WMM=221) whenever HT is enabled,
+    #    matching sta->wme = true so APs negotiate QoS + HT/VHT A-MPDU properly.
+    wmm_target = '  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);'
+    wmm_repl = (
+        '  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);\n'
+        '  if (g_ht_ie_len) {\n'
+        '    static const u8 wmm_ie[] = { 0xdd, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };\n'
+        '    skb_put_data(skb, wmm_ie, sizeof wmm_ie);\n'
+        '  }'
+    )
+    assert wmm_target in sta, 'nw_sta.c g_vht_ie_len marker missing'
+    sta = sta.replace(wmm_target, wmm_repl, 1)
+
+    # 2) Allow 64-frame RX A-MPDU aggregation (keep chanctx rx_chains=1 for stability).
+    agg_target = 'sta->max_rx_aggregation_subframes = 8;'
+    assert agg_target in sta, 'nw_sta.c max_rx_aggregation_subframes marker missing'
+    sta = sta.replace(agg_target, 'sta->max_rx_aggregation_subframes = 64;', 1)
+
+    # 3) Handle 802.11 Block Ack (ADDBA Request / DELBA) Action frames so ath11k
+    #    programs REO RX BA windows instead of running non-aggregated batch=1.
+    deauth_target = '  if ((ieee80211_is_deauth(m->frame_control) || ieee80211_is_disassoc(m->frame_control)) && C.state >= NW_STA_AUTH) {'
+    addba_handler = (
+        '  if (C.state >= NW_STA_ASSOC && C.sta && ((fc & 0x00fc) == 0x00d0) && skb->len >= 30) {\n'
+        '    const u8 *ab = skb->data + 24;\n'
+        '    if (ab[0] == 3 && ab[1] == 0 && skb->len >= 33) { /* ADDBA Request */\n'
+        '      u8 token = ab[2];\n'
+        '      u16 capab = (u16)ab[3] | ((u16)ab[4] << 8);\n'
+        '      u16 timeout = (u16)ab[5] | ((u16)ab[6] << 8);\n'
+        '      u16 ssn_ctrl = (u16)ab[7] | ((u16)ab[8] << 8);\n'
+        '      u16 tid = (capab >> 2) & 0xf;\n'
+        '      u16 buf_size = (capab >> 6) & 0x3ff;\n'
+        '      u16 ssn = ssn_ctrl >> 4;\n'
+        '      bool amsdu = (capab & 1) != 0;\n'
+        '      if (!buf_size || buf_size > 64) buf_size = 64;\n'
+        '      int rc = -EOPNOTSUPP;\n'
+        '      if (g_ops->ampdu_action) {\n'
+        '        struct ieee80211_ampdu_params ap;\n'
+        '        memset(&ap, 0, sizeof ap);\n'
+        '        ap.action = IEEE80211_AMPDU_RX_START;\n'
+        '        ap.sta = C.sta; ap.tid = tid; ap.ssn = ssn; ap.buf_size = buf_size;\n'
+        '        ap.amsdu = amsdu; ap.timeout = timeout;\n'
+        '        rc = g_ops->ampdu_action(g_hw, g_vif, &ap);\n'
+        '      }\n'
+        '      u16 status = rc ? 37 : 0;\n'
+        '      u16 rcap = (amsdu ? 1u : 0u) | (1u << 1) | ((tid & 0xfu) << 2) | ((buf_size & 0x3ffu) << 6);\n'
+        '      struct sk_buff *resp = new_frame(64);\n'
+        '      if (resp) {\n'
+        '        mgmt_header(resp, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ACTION);\n'
+        '        u8 *rb = skb_put(resp, 9);\n'
+        '        rb[0] = 3; rb[1] = 1; rb[2] = token;\n'
+        '        rb[3] = status & 0xff; rb[4] = status >> 8;\n'
+        '        rb[5] = rcap & 0xff; rb[6] = rcap >> 8;\n'
+        '        rb[7] = timeout & 0xff; rb[8] = timeout >> 8;\n'
+        '        tx_frame(resp);\n'
+        '      }\n'
+        '      lx_log(6, "wifi: ADDBA req tid=%u ssn=%u win=%u amsdu=%d -> rc=%d", tid, ssn, buf_size, amsdu ? 1 : 0, rc);\n'
+        '      return;\n'
+        '    }\n'
+        '    if (ab[0] == 3 && ab[1] == 2 && skb->len >= 30) { /* DELBA */\n'
+        '      u16 param = (u16)ab[2] | ((u16)ab[3] << 8);\n'
+        '      u16 tid = (param >> 12) & 0xf;\n'
+        '      if ((param & (1u << 11)) && g_ops->ampdu_action) {\n'
+        '        struct ieee80211_ampdu_params ap;\n'
+        '        memset(&ap, 0, sizeof ap);\n'
+        '        ap.action = IEEE80211_AMPDU_RX_STOP;\n'
+        '        ap.sta = C.sta; ap.tid = tid;\n'
+        '        g_ops->ampdu_action(g_hw, g_vif, &ap);\n'
+        '      }\n'
+        '      lx_log(6, "wifi: DELBA tid=%u init=%u", tid, (param >> 11) & 1);\n'
+        '      return;\n'
+        '    }\n'
+        '  }\n'
+    )
+    assert deauth_target in sta, 'nw_sta.c deauth marker missing'
+    sta = sta.replace(deauth_target, addba_handler + deauth_target, 1)
+
     (out / 'nw_sta_pong.c').write_text(sta)
 
     common_sources = [

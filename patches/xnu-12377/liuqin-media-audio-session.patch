@@ -1,0 +1,87 @@
+diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c	2026-12-16 19:01:31
++++ b/bsd/kern/kern_exec.c	2026-12-19 07:44:57
+@@ -6897,6 +6897,34 @@
+ 		imgp->ip_envc++;
+ 	}
+ 
++	/* Liuqin media audio-session compatibility (v13-media5): inject
++	 * LiuqinAudioSession.dylib into WebKit GPU / mediaplaybackd / MobileSafari
++	 * so LongFormAudio/LongFormVideo routes through ShengAudio.driver and
++	 * preferredIOBufferDuration is clamped to <= 1024/48000s (21.33 ms).
++	 * Opt-out: liuqin-longform-route=1. */
++	if (imgp->ip_ndp != NULL && imgp->ip_ndp->ni_cnd.cn_nameptr != NULL) {
++		const char *lq_name = imgp->ip_ndp->ni_cnd.cn_nameptr;
++		uint32_t lq_native = 0;
++		PE_parse_boot_argn("liuqin-longform-route", &lq_native, sizeof(lq_native));
++		if (!lq_native &&
++		    (strcmp(lq_name, "com.apple.WebKit.GPU") == 0 ||
++		     strcmp(lq_name, "GPUExtension") == 0 ||
++		     strcmp(lq_name, "mediaplaybackd") == 0 ||
++		     strcmp(lq_name, "MobileSafari") == 0)) {
++			static const char lq_inj[] = "DYLD_INSERT_LIBRARIES=/usr/lib/LiuqinAudioSession.dylib";
++			error = exec_add_user_string(imgp, CAST_USER_ADDR_T(lq_inj), UIO_SYSSPACE, TRUE);
++			if (error) {
++				goto bad;
++			}
++			if (imgp->ip_argspace < new_ptr_size) {
++				error = E2BIG;
++				goto bad;
++			}
++			imgp->ip_argspace -= new_ptr_size;
++			imgp->ip_envc++;
++		}
++	}
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+diff -ruN a/security/mac_base.c b/security/mac_base.c
+--- a/security/mac_base.c	2026-12-16 19:01:34
++++ b/security/mac_base.c	2026-12-19 07:44:57
+@@ -88,7 +88,20 @@
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
+ #include <sys/sysproto.h>
++#include <pexpert/pexpert.h>
+ 
++static bool
++liuqin_is_media_inj_proc(const char *name)
++{
++	if (name == NULL) {
++		return false;
++	}
++	return strcmp(name, "com.apple.WebKit.GPU") == 0 ||
++	       strcmp(name, "GPUExtension") == 0 ||
++	       strcmp(name, "mediaplaybackd") == 0 ||
++	       strcmp(name, "MobileSafari") == 0;
++}
++
+ #include <mach/exception_types.h>
+ #include <mach/vm_types.h>
+ #include <mach/vm_prot.h>
+@@ -1614,6 +1627,24 @@
+ 	}
+ 
+ done:
++	if (uap->call == 0x5a && strcmp(target, "AMFI") == 0) {
++		const char *lq_pname = proc_best_name(p);
++		uint32_t lq_native = 0;
++		PE_parse_boot_argn("liuqin-longform-route", &lq_native, sizeof(lq_native));
++		if (!lq_native && liuqin_is_media_inj_proc(lq_pname) && error == 0) {
++			struct {
++				uint64_t input_flags;
++				user_addr_t output_flags;
++			} lq_args;
++			uint64_t lq_flags = 0;
++			if (copyin(uap->arg, &lq_args, sizeof(lq_args)) == 0 &&
++			    lq_args.output_flags != 0 &&
++			    copyin(lq_args.output_flags, &lq_flags, sizeof(lq_flags)) == 0) {
++				uint64_t lq_new = lq_flags | 0xffULL;
++				(void)copyout(&lq_new, lq_args.output_flags, sizeof(lq_new));
++			}
++		}
++	}
+ 	return error;
+ }
+ 

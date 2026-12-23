@@ -2,11 +2,20 @@ name: macOS userdata image (liuqin)
 
 # Builds the raw SHNGROOT userdata image (iPadOS 27.0.1 24A446 OS + SystemOS)
 # for the Xiaomi Pad 6 Pro (liuqin) userdata partition using macOS /usr/bin/aea.
-# Runs on macos-15-intel: userdata only needs /usr/bin/aea, hdiutil and the ipsw
-# key fetcher (no Xcode SDK / llvm / lld / mtools / dtc / unifdef).
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub-hosted runner. ubuntu-latest uses blacktop/ipsw (ipsw fw aea) + lzfse + pure-Python udif.py; macOS runners use /usr/bin/aea + hdiutil."
+        required: false
+        default: "ubuntu-latest"
+        type: choice
+        options:
+          - ubuntu-latest
+          - macos-15-intel
+          - macos-15
+          - macos-26
 
 permissions:
   contents: read
@@ -26,12 +35,29 @@ defaults:
 
 jobs:
   userdata:
-    runs-on: macos-15-intel
+    # Three dispatches were cancelled after 15 minutes with "The job was not acquired by Runner
+    # of type hosted even after multiple attempts": two on macos-26 (the preview pool) and one on
+    # macos-15. Both of those are arm64 pools, and GitHub's notice for this failure names them
+    # ("jobs targeting macOS arm64 runners may experience longer queue times"). macos-15-intel is
+    # a separate pool, and document97/UniXNU-liuqin builds its userdata image there successfully
+    # (run 47310475626, runner "GitHub Actions 1000000555").
+    #
+    # Nothing in this workflow needs arm64: scripts/unixnu/userdata.py attaches each disk image with
+    # hdiutil attach -nomount -readonly and decrypts the AEA members with /usr/bin/aea; no arm64e
+    # code is compiled.
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
       GITHUB_TOKEN: ${{ github.token }}
     steps:
+      - name: Select newest Xcode 26 SDK
+        if: runner.os == 'macOS'
+        run: |
+          XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer 2>/dev/null | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$XCODE_DIR" >> "$GITHUB_ENV"
+          echo "Using DEVELOPER_DIR=$XCODE_DIR"
+
       - name: Check out UniXNU-liuqin (device repo)
         uses: actions/checkout@v4
         with:
@@ -65,17 +91,45 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install host tools
+      - name: Install host tools (macOS)
+        if: runner.os == 'macOS'
         run: |
+          # Only blacktop/tap/ipsw is needed. The userdata step reads the IPSW with it,
+          # attaches each disk image with /usr/bin/hdiutil and decrypts the AEA members
+          # with /usr/bin/aea (scripts/unixnu/userdata.py and ipsw.py call no other
+          # tool). llvm/lld are a multi-hour Homebrew source build on macos-15-intel
+          # and nothing here compiles anything.
           brew install blacktop/tap/ipsw
+
+      - name: Install host tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Free disk space on ubuntu-latest so extraction, decryption and splitting fit.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          # Install blacktop/ipsw Linux x86_64 binary (decrypts AEA with `ipsw fw aea`).
+          curl -fsSL -o /tmp/ipsw.tar.gz https://github.com/blacktop/ipsw/releases/download/v3.1.762/ipsw_3.1.762_linux_x86_64.tar.gz
+          tar -xzf /tmp/ipsw.tar.gz -C /tmp ipsw
+          sudo mv /tmp/ipsw /usr/local/bin/ipsw
+          sudo chmod +x /usr/local/bin/ipsw
+          rm -f /tmp/ipsw.tar.gz
+          # Build and install Apple's reference lzfse tool for udif.py on Linux.
+          git clone --depth 1 https://github.com/lzfse/lzfse.git /tmp/lzfse
+          cmake -S /tmp/lzfse -B /tmp/lzfse/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build /tmp/lzfse/build -j
+          sudo cmake --install /tmp/lzfse/build
+          rm -rf /tmp/lzfse
 
       - name: Report toolchain and disk
         run: |
-          sw_vers
-          uname -m
+          uname -a
           python3 --version
-          command -v ipsw
-          test -x /usr/bin/aea && echo "/usr/bin/aea present"
+          command -v ipsw && ipsw --version || true
+          if [ "$(uname -s)" = "Darwin" ]; then
+            sw_vers
+            test -x /usr/bin/aea && echo "/usr/bin/aea present"
+          else
+            command -v lzfse
+          fi
           df -h "$GITHUB_WORKSPACE"
 
       - name: Resolve configuration
@@ -99,6 +153,7 @@ jobs:
         run: |
           IMAGE=$(find out/liuqin -path '*/userdata/userdata-root.img' | head -1)
           test -n "$IMAGE" || { echo "::error::no userdata-root.img"; exit 1; }
+          rm -rf out/ipsw
           DIR=$(dirname "$IMAGE")
           mkdir -p "$DIR/parts/aa" "$DIR/parts/ab"
           split -b 1900m -d -a 2 "$IMAGE" "$DIR/parts/chunk-"
@@ -109,7 +164,11 @@ jobs:
           done
           cp "$DIR/userdata-root.json" "$DIR/parts/aa/" 2>/dev/null || true
           ls -lh "$DIR/parts/aa" "$DIR/parts/ab"
-          shasum -a 256 "$DIR"/parts/aa/* "$DIR"/parts/ab/* | tee "$DIR/parts/aa/SHA256SUMS.txt"
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "$DIR"/parts/aa/* "$DIR"/parts/ab/* | tee "$DIR/parts/aa/SHA256SUMS.txt"
+          else
+            sha256sum "$DIR"/parts/aa/* "$DIR"/parts/ab/* | tee "$DIR/parts/aa/SHA256SUMS.txt"
+          fi
 
       - name: Upload userdata chunks A
         uses: actions/upload-artifact@v4

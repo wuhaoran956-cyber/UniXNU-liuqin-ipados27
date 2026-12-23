@@ -15,6 +15,14 @@ on:
         options:
           - full
           - kernel
+      runner:
+        description: "GitHub-hosted macOS arm64 runner (macos-15 has capacity; macos-26 has Xcode 26.6 but was capacity-constrained)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
 
 permissions:
   contents: read
@@ -34,7 +42,7 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     env:
       UNIXNU_DEVICE: ${{ github.workspace }}/device
@@ -46,6 +54,9 @@ jobs:
           XCODE_DIR=$(ls -d /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer 2>/dev/null | sort -V | tail -1)
           echo "DEVELOPER_DIR=$XCODE_DIR" >> "$GITHUB_ENV"
           echo "Using DEVELOPER_DIR=$XCODE_DIR"
+          DEVELOPER_DIR="$XCODE_DIR" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DIR" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$XCODE_DIR" xcrun clang --version
 
       - name: Check out UniXNU-liuqin (device repo)
         uses: actions/checkout@v4
@@ -76,10 +87,15 @@ jobs:
             echo "Applying $(basename "$patch")"
             git apply "$patch"
           done
-
-      - name: Apply AdrenoMetal IOSurface alignment patch
-        working-directory: UniXNU/drivers/AdrenoMetal
-        run: git apply "$GITHUB_WORKSPACE/device/patches/adrenometal-iosurface-alignment.patch"
+          for patch in "${{ github.workspace }}/device/patches/adrenometal/"*.patch; do
+            name="$(basename "$patch")"
+            echo "Applying AdrenoMetal $name"
+            if [ "$name" = "0004-iosurface-alignment-16.patch" ]; then
+              git -C drivers/AdrenoMetal apply --check "$patch" && git -C drivers/AdrenoMetal apply "$patch" || echo "NOTICE: $name skipped (already applied or context shifted)"
+            else
+              git -C drivers/AdrenoMetal apply "$patch"
+            fi
+          done
 
       - name: Check out UniXNU/uefi-sheng
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
@@ -134,7 +150,7 @@ jobs:
             UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
             UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
             UniXNU/build/liuqin-runtime-cache/appsync-signer
-          key: liuqin-runtime-v2-24A446-${{ hashFiles('device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch', 'device/patches/adrenometal-*.patch') }}
+          key: liuqin-runtime-v2-24A446-${{ hashFiles('device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch', 'device/patches/adrenometal/*.patch') }}
 
       - name: Install Rust 1.98.0 + rust-src (for AdrenoMetal bridge)
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' }}
@@ -168,7 +184,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: UniXNU/build/liuqin-data.dbr
-          key: liuqin-data-seed-v2-195g-24A446
+          # Keyed by the seed's size: --gib 440 built a 440 GiB Data container for the
+          # 512 GB unit. The 256 GB unit's userdata is 224.967 GiB, so the seed is
+          # rebuilt at 200 GiB and must not reuse the old cache entry.
+          key: liuqin-data-seed-v2-200g-24A446
 
       - name: Prepare Data seed (--skip-setup)
         id: data
@@ -178,10 +197,10 @@ jobs:
             os_image=$(./unixnu ipsw fetch OS -D ../device | tail -1)
             python3 ../device/scripts/build-liuqin-data-seed.py \
               --unixnu . --os-image "$os_image" \
-              --output build/liuqin-data.dbr --gib 195 --build 24A446 --skip-setup
+              --output build/liuqin-data.dbr --gib 200 --build 24A446 --skip-setup
           else
             python3 ../device/scripts/build-liuqin-data-seed.py \
-              --unixnu . --output build/liuqin-data.dbr --gib 195 --build 24A446 \
+              --unixnu . --output build/liuqin-data.dbr --gib 200 --build 24A446 \
               --skip-setup --if-missing
           fi
 
@@ -211,7 +230,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: UniXNU/build/liuqin-data.dbr
-          key: liuqin-data-seed-v2-195g-24A446
+          key: liuqin-data-seed-v2-200g-24A446
 
       - name: Build liuqin.dtb
         id: dtb
@@ -221,8 +240,17 @@ jobs:
       - name: Fetch Ath12kWifi shared ABI & Linux v7.0.14 ath11k/MHI/QMI sources
         id: wifi-src
         run: |
-          git clone https://github.com/UniXNU/Ath12kWifi.git ath12k-shared
-          git -C ath12k-shared checkout 61c3fac122
+          # Pinned: UniXNU/Ath12kWifi is a moving ABI that this board's
+          # drivers/LiuqinWifi/LiuqinWifiPlatform.cpp implements against by struct
+          # layout. 61c3fac122cc (2026-11-27) is the commit the board's verified
+          # Build 73/91 images were built from; a42666a (2026-12-07) added
+          # nw_board.pci_mrrs, which turns this board's 10-field initializer into a
+          # -Werror,-Wmissing-field-initializers error. Move this pin only together
+          # with the matching initializer change in LiuqinWifiPlatform.cpp.
+          git init --quiet ath12k-shared
+          git -C ath12k-shared remote add origin https://github.com/UniXNU/Ath12kWifi.git
+          git -C ath12k-shared fetch --quiet --depth 1 origin 61c3fac122ccfdc54c4adc70eae93c545918928c
+          git -C ath12k-shared checkout --quiet FETCH_HEAD
           git clone --depth 1 --branch v7.0.14 --filter=blob:none --sparse https://github.com/gregkh/linux.git linux-ath11k
           git -C linux-ath11k sparse-checkout set \
             drivers/net/wireless/ath \
@@ -241,7 +269,14 @@ jobs:
         env:
           LIUQIN_ATH12K_SHARED: ${{ github.workspace }}/ath12k-shared
           LIUQIN_LINUX_ATH11K: ${{ github.workspace }}/linux-ath11k
-        run: ./unixnu build kernel -D ../device
+        run: |
+          CNT=$(echo | xcrun --sdk iphoneos clang -arch arm64e -dM -E -x c /dev/null | grep -c '__ARM_ARCH_8_2__' || true)
+          echo "clang arm64e __ARM_ARCH_8_2__ count: $CNT"
+          if [ "$CNT" = "0" ]; then
+            export XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1"
+            echo "XNU_EXTRA_CFLAGS=$XNU_EXTRA_CFLAGS"
+          fi
+          ./unixnu build kernel -D ../device
 
       - name: Prelink mapping summary
         if: always() && steps.kernel.outcome != 'skipped'
@@ -322,7 +357,7 @@ jobs:
             UniXNU/build/liuqin-runtime-cache/gpuaddon.bin
             UniXNU/build/liuqin-runtime-cache/owner-trust.bundle
             UniXNU/build/liuqin-runtime-cache/appsync-signer
-          key: liuqin-runtime-v2-24A446-${{ hashFiles('device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch', 'device/patches/adrenometal-*.patch') }}
+          key: liuqin-runtime-v2-24A446-${{ hashFiles('device/patches/metal2vulkan*.patch', 'device/patches/unixnu/0004-*.patch', 'device/patches/adrenometal/*.patch') }}
 
       - name: Build boot.img
         id: bootimg

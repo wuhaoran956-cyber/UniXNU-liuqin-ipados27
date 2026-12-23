@@ -1,0 +1,37 @@
+Refuse ImageIO's default.metallib so HDRImageConverter falls back to HDRImageConverter_SIMD.
+
+ImageIO's HDRImageConverter_Metal loads com.apple.ImageIO's default.metallib and invokes
+-[MTLFunction newArgumentEncoderWithBufferIndex:] + -[MTLArgumentEncoder constantDataAtIndex:].
+Because NativeBridgeMetalFrontend does not implement MTLArgumentEncoder (argumentBuffersSupport == 0),
+constantDataAtIndex: returns NULL and HDRImageConverter_Metal SIGSEGVs at 0x20 in Files.app,
+com.apple.DocumentManager.Service (IconDelivery for wide-color/HDR icons such as VidHub/VLC),
+and Photos. Returning MTLLibraryErrorUnsupported makes HDRMetalContext init return nil so
+ImageIO cleanly falls back to Apple's built-in HDRImageConverter_SIMD.
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..59ca858 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6389,6 +6389,11 @@ static void reportUnreadableLibrary(NSString *path) {
+  os_log(OS_LOG_DEFAULT,"NativeAdrenoMetal library unreadable: %{public}s open errno %d:%{public}s",full,openErrno,walk.c_str());
+ }
+ - (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
++ if(path && [path containsString:@"ImageIO.framework"] && [path.lastPathComponent isEqualToString:@"default.metallib"]) {
++  if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported
++                                  userInfo:@{NSLocalizedDescriptionKey:@"ImageIO HDR argument buffers are not supported"}];
++  return nil;
++ }
+  NSData *bytes=path?[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error]:nil;
+  if(!bytes){if(path)reportUnreadableLibrary(path);return nil;}
+  const uint64_t libraryBegan=nowUs();
+@@ -6402,6 +6407,11 @@ static void reportUnreadableLibrary(NSString *path) {
+  return [(id<MTLDevice>)self newLibraryWithFile:url.path error:error];
+ }
+ - (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error {
++ if([[bundle bundleIdentifier] isEqualToString:@"com.apple.ImageIO"]) {
++  if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported
++                                  userInfo:@{NSLocalizedDescriptionKey:@"ImageIO HDR argument buffers are not supported"}];
++  return nil;
++ }
+  NSURL *url=[bundle URLForResource:@"default" withExtension:@"metallib"];
+  if(!url){if(error)*error=nbError(@"the bundle has no default.metallib");return nil;}
+  return [(id<MTLDevice>)self newLibraryWithURL:url error:error];

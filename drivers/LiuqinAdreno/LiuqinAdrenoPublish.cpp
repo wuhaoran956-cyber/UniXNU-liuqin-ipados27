@@ -80,8 +80,7 @@ void publishMetalAccelerator()
     accelerator->setProperty("NativeSandboxGrantProcess", "*");
     accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
     /* iPadOS libGFXShared reads these from each IOAcceleratorES before exposing an EAGL
-     * renderer (OpenGL ES via AppleMetalGLRenderer). Without them the accelerator is
-     * skipped and OpenGL ES apps (mpv's vo=libmpv output in LiLite) never draw. */
+     * renderer (OpenGL ES via AppleMetalGLRenderer). Helps GLES video apps (VLC/LiLite/Bilibili). */
     accelerator->setProperty("IOGLESBundleName", "AppleMetalGLRenderer");
     accelerator->setProperty("IOGLESMetalBundleName", "AppleMetalGLRenderer");
     accelerator->setProperty("IOGLESDefaultUseMetal", true);
@@ -121,6 +120,7 @@ bool PongAdrenoPublishClient(PongCpBackend *device)
     if (!service) return false;
     service->setProperty("LiuqinAdrenoCPReady", kOSBooleanTrue);
     service->setProperty("LiuqinChipID", device->info.chip_id, 32);
+    service->setProperty("NativeSandboxGrantProcess", "*");
     unsigned metal = 0;
     if (PE_parse_boot_argn("gpu-metal", &metal, sizeof(metal)) && metal == 1)
         publishMetalAccelerator();

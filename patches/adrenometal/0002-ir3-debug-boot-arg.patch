@@ -1,0 +1,44 @@
+From: jcs66 <jcs66@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:26:00 -0800
+Subject: [PATCH] AdrenoMetal: forward ir3-debug= boot-arg to IR3_SHADER_DEBUG
+
+Mesa Freedreno ir3 enables compiler->has_alias_tex on all Gen7+ GPUs
+(ir3_compiler.c:314), emitting alias.tex instructions that corrupt sampled
+textures into 4x4/8x8 noisy mosaic blocks on Adreno 730 (SM8475 / liuqin)
+when paired with metal2vulkan v2 shaders (Liquid Glass blur, vibrancy,
+wallpaper, Control Center, AssistiveTouch).
+
+Forward ir3-debug=<flags> from kern.bootargs to IR3_SHADER_DEBUG right
+beside tu-debug= so liuqin can set ir3-debug=noaliastex with zero overhead
+and without affecting Adreno 740/750/830 targets.
+
+Hardware-verified on Xiaomi Pad 6 Pro (liuqin, SM8475 / Adreno 730) with
+boot-v12-test17.img and clean boot-v12.img.
+
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index eb6395a..d574148 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -351,7 +351,7 @@ static id deviceForPort(unsigned port) {
+         {
+             char args[1100] = {};
+             size_t size = sizeof args - 1;
+-            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0)
++            if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0) {
+                 if (const char *at = bootArgToken(args, "tu-debug=")) {
+                     char value[64] = {};
+                     strlcpy(value, at + strlen("tu-debug="), sizeof value);
+@@ -365,6 +365,13 @@ static id deviceForPort(unsigned port) {
+                     snprintf(log, sizeof log, "/private/var/tmp/NativeAdrenoMetal.trace/mesa-%s-%d.log", getprogname(), (int)getpid());
+                     setenv("MESA_LOG_FILE", log, 0);
+                 }
++                if (const char *at = bootArgToken(args, "ir3-debug=")) {
++                    char value[128] = {};
++                    strlcpy(value, at + strlen("ir3-debug="), sizeof value);
++                    value[strcspn(value, " ")] = 0;
++                    setenv("IR3_SHADER_DEBUG", value, 1);
++                }
++            }
+         }
+         // Turnip chooses each pass's rendering: tile memory (GMEM) or system memory, by its own rules (a pass with a memoryless
+         // attachment or a feedback loop in tile memory, a pass of few draws in system memory, the others by the bandwidth each would

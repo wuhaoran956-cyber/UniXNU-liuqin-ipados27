@@ -80,6 +80,7 @@ extern "C" int native_ufs_part_find(const char *, uint32_t *, uint64_t *, uint64
 extern "C" int native_ufs_part_read(uint32_t, uint64_t, uint32_t, void *) __attribute__((weak_import));
 extern "C" int native_ufs_dme_get(uint32_t, uint32_t, uint32_t *) __attribute__((weak_import));
 extern "C" int boot_reset_probe(char *, unsigned) __attribute__((weak_import));
+extern "C" void boot_reset_install_platform(void) __attribute__((weak_import));
 extern "C" volatile uint64_t native_ufs_irqs __attribute__((weak_import)), native_ufs_irq_sleeps __attribute__((weak_import));
 extern "C" volatile uint32_t native_ufs_irq_mode __attribute__((weak_import)), native_ufs_list_mode __attribute__((weak_import));
 extern "C" void native_ufs_slot_stats(uint32_t *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -282,6 +283,7 @@ extern "C" void native_source_storage_start(void)
     if (!PE_parse_boot_argn("native-source-storage", &enabled, sizeof(enabled)) || enabled != 1 || attempted)
         return;
     attempted = true;
+    if (&boot_reset_install_platform) boot_reset_install_platform();
     OSReturn status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
     if (status != kOSReturnSuccess)
         panic("SourceStorage: IOStorageFamily load failed %x", status);

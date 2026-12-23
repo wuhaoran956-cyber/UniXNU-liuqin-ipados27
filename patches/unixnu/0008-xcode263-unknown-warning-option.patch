@@ -1,0 +1,36 @@
+diff --git a/scripts/build-arm-driver.py b/scripts/build-arm-driver.py
+--- a/scripts/build-arm-driver.py
++++ b/scripts/build-arm-driver.py
+@@ -82,7 +82,7 @@
+     elif not value.startswith('-W'):
+         command.append(value)
+     index += 1
+-command.extend(['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
++command.extend(['-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option', '-Wno-unused-parameter',
+                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
+                 '-Wno-unnecessary-virtual-specifier', '-I', str(ROOT / '.cache/xnu-work/osfmk')])
+ if component in ('NativeVirtioBlock', 'NativeRamBlock', 'NativeUfs'):
+diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
+--- a/scripts/build-adreno740-accelerator.py
++++ b/scripts/build-adreno740-accelerator.py
+@@ -75,7 +75,7 @@
+     i += 1
+     if v in ('-MF', '-MJ'):
+         i += 1
+-cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
++cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
+         '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion', '-Wno-overloaded-virtual',
+         '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+ subprocess.run(cmd, cwd=record['directory'], check=True)
+diff --git a/scripts/build-sheng-source-drivers.py b/scripts/build-sheng-source-drivers.py
+--- a/scripts/build-sheng-source-drivers.py
++++ b/scripts/build-sheng-source-drivers.py
+@@ -53,7 +53,7 @@
+         index += 1
+     if not replaced:
+         raise SystemExit('Kernel compilation record does not contain its source argument')
+-    command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
++    command += ['-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option', '-Wno-unused-parameter']
+     if source.suffix != '.c':
+         command += ['-Wno-c99-designator', '-Wno-reorder-init-list',
+                     '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']

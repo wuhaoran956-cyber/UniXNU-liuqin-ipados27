@@ -10,11 +10,16 @@ description = "Xiaomi Pad 6 Pro (liuqin, SM8475, 8GB/256GB)"
 kit = "sheng"
 
 [userdata]
-# Measured on this 12GB + 512GB Xiaomi Pad 6 Pro (liuqin) via fastboot getvar all (2026-11-24):
-#   logical-block-size = 0x1000 (4096 bytes)
-#   partition-size:userdata = 0x73D3DFB000 bytes (463.31 GiB = 0x73D3DFB 4 KiB sectors)
-# Standard liuqin LUN 0 GPT places userdata (sda35) at first_lba = 0x2A1600 (2758144):
-#   last_lba = 0x2A1600 + 0x73D3DFB - 1 = 0x76753FA (124212218)
+# Measured on this 8 GB + 256 GB Xiaomi Pad 6 Pro (liuqin) on 2026-12-14, read-only over adb
+# (no partition was written):
+#   logical-block-size = 4096
+#   blockdev --getsize64 /dev/block/sda35 = 241,556,238,336 bytes
+#     = 0x383DDFB 4 KiB sectors = 224.967 GiB
+#   /sys/block/sda/sda35/start = 22,065,152 (512-byte sectors) = 0x2A1600 in 4 KiB sectors,
+#     the same first_lba the 512 GB unit has, so only the end differs.
+#   last_lba = 0x2A1600 + 0x383DDFB - 1 = 0x3ADF3FA (61,731,834)
+# /data reports 58,973,179 f2fs blocks; the 512-block difference is f2fs's own
+# metadata, not a smaller partition, so the GPT end above is the value to use.
 first_lba = 2758144
 last_lba = 61731834
 lba_bytes = 4096
@@ -221,15 +226,14 @@ kernel_args = [
   "gpu-addon=1",
   "appsync=1",
   "ci-mps=0",
-  "log=1",
-  "build-tag=liuqin-b91",
+  "log=0",
+  "build-tag=liuqin-best1",
   "usb=1",
   "adsp=2",
   "battery=1",
   "audio=5",
   "wifi=1",
   "bluetooth=1",
-  "log-bluetooth=0",
   "board-clock=3",
   "vsync=120",
   "vsync-fixed=1",
@@ -240,13 +244,16 @@ kernel_args = [
   "data-persist=2",
   "disable-watchdogd=1",
   "lite=1",
+  "platform-sleep=1",
+  "ir3-debug=noaliastex",
+  "gpu-prime=0",
 ]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
-data_gib = 195
+data_gib = 200
 skip_setup = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 wallpapers = ["ipados27", "ipados27-floating"]
@@ -257,14 +264,18 @@ bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "ios27"
 
 [payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
-FORCE_SOFTWARE_RENDERER = "0"
+# From wufeifan128-cloud perf2: avoid blank/placeholder icons (cache gen only, no FPS cost)
+FORCE_SOFTWARE_RENDERER = "1"
 CI_ENABLE_METAL_GPU = "0"
 
 [payload.adt]
 # Matches Apple iPad17,3 (0x8142) from profiles/os/ipados-27.0.1-24A446/profile.toml.
 chip_id = "8142"
-# 6.0 GiB managed span at 0x8DC000000..0xA60000000 + ~3.2 GiB outside high-DRAM adoption
-# (0x800000000..0x830000000 + 0x840000000..0x8DBE00000) via darwinboot-memory-outside (~9.2 GiB total).
+# 4.0 GiB managed span at 0x868000000..0x980000000 + ~1.62 GiB outside high-DRAM adoption
+# (0x800000000..0x830000000 + 0x840000000..0x867E00000) via darwinboot-memory-outside.
+# This is the 8 GB unit: its high DRAM bank ends at 0x980000000, not the 12 GB unit's
+# 0xA80000000. Keep owned_memory_size in step with the high DRAM split in
+# firmware/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c.
 # Keep low 32-bit DDR (0x80000000..0x100000000) out of the outside table so the span stays <= 4 GiB.
 owned_memory_size = "0x100000000"
 owned_memory_excluded_ranges = 64

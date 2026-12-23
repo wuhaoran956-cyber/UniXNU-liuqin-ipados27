@@ -154,7 +154,7 @@ include_flags = [
     '-I', str(ROOT / 'kits/AdrenoFirmware'),
     '-I', str(ROOT / '.cache/xnu-work/osfmk'),
     '-DNATIVE_GPU_BUILD_ID=0x' + trace_id + 'ULL',
-    '-Wall', '-Wextra', '-Werror',
+    '-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option',
     '-Wno-unused-parameter', '-Wno-incompatible-sysroot',
     '-Wno-c99-designator', '-Wno-reorder-init-list',
     '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier',

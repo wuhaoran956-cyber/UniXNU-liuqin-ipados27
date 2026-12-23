@@ -4,10 +4,13 @@
 #include <kern/thread.h>
 #include <machine/machine_routines.h>
 #include <string.h>
+#include <stdbool.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <kern/sched.h>
 #include <pexpert/pexpert.h>
 #include "BootResetCore.h"
+#include "BootPower.h"
 
 // Physical windows from the sheng devicetree (spmi@c400000 reg, reg-names core/chnls/obsrvr/cnfg).
 enum {SpmiCore = 0xc400000, SpmiCoreSize = 0x3000, SpmiObsrvr = 0xc440000, SpmiChnls = 0xc500000, SpmiCnfg = 0xc42d000, SpmiCnfgSize = 0x4000};
@@ -29,6 +32,7 @@ static uint64_t psci(uint64_t fid, uint64_t a1) {
                    "x14", "x15", "x16", "x17");
   return x0;
 }
+
 
 // ml_io_map hands out permanent mappings (io_submap, KMA_PERMANENT) that ml_io_unmap cannot free: its kmem_free on kernel_map panics with the
 // map lock held (int-105 hung launchd that way). Mappings that are unmapped again must be unmappable ones (flags 7 = VM_WIMG_IO).
@@ -68,6 +72,110 @@ static int open_maps(struct reset_maps *m, int want_write) {
     if (!m->chn) return 4;
   }
   return 0;
+}
+
+// Diagnostic: arbiter mappings made at install time and kept for the halt path (never unmapped).
+static struct reset_maps halt_maps;
+static int halt_maps_rc = -1, halt_maps_ready;
+extern void sheng_display_standby_notify(bool off) __attribute__((weak_import));
+extern void boot_log_halt_flush(void) __attribute__((weak_import));
+extern void boot_log_panic_flush(void) __attribute__((weak_import));
+extern uint32_t system_inshutdown __attribute__((weak_import));
+// v8/v9: XNU sets system_inshutdown=1 at reboot_kernel() entry (kPEPagingOff is routed to IOPMrootDomain, not PE_halt_restart).
+// A panic while system_inshutdown != 0 is a shutdown that crashed; flush panic log (state 5) and power off instead of restarting.
+static volatile int shutdown_seen;
+// v7 switches (boot args): halt-hold=1 stops before SYSTEM_OFF; halt-hold=2 stops after a refused SYSTEM_OFF (default);
+// halt-hold=0 never holds. autohalt=<s> requests kPEHaltCPU that many seconds after boot.
+static uint32_t halt_hold = 2, autohalt_s;
+// Diagnostic (shutdown-becomes-restart): what the last halt request did, readable from a debugger or a later log.
+volatile int32_t boot_power_diag[4];   // [0] request type, [1] mark rc, [2] PSCI status, [3] stage
+static int platform_off_available, platform_reset_available;
+static int platform_power_invoke(uint32_t fid) {
+  boot_power_diag[3] = 3;
+  const int64_t status = (int64_t)psci(fid, 0);
+  // A completed PSCI transition never returns to this kernel.
+  boot_power_diag[2] = (int32_t)status;
+  IOLog("[power] PSCI %x returned %lld\n", fid, (long long)status);
+  if (fid == BootPowerOff) {
+    // Diagnostic: firmware refused SYSTEM_OFF. Stay here (black screen, no restart) so the refusal is visible.
+    boot_power_diag[3] = 4;
+    if (halt_hold) for (;;) __asm__ volatile("wfe");
+  }
+  return -1;
+}
+static int platform_halt_restart(unsigned type) {
+  if (type == kPEPagingOff) shutdown_seen = 1;
+  if (type == kPEPanicBegin) {
+    // Wait for kPEPanicSync / kPEPanicRestartCPU so XNU has written the panic text into debug_buf before we flush.
+    return 0;
+  }
+  if (type == kPEPanicSync) {
+    if (&boot_log_panic_flush) boot_log_panic_flush();
+    return 0;
+  }
+  const int in_shutdown = shutdown_seen || (&system_inshutdown && system_inshutdown != 0);
+  if ((type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts) && in_shutdown) {
+    if (&boot_log_panic_flush) boot_log_panic_flush();
+    if (&sheng_display_standby_notify) sheng_display_standby_notify(true);
+    if (platform_off_available) return platform_power_invoke(BootPowerOff);
+    for (;;) __asm__ volatile("wfe");
+  }
+  IOLog("[power] platform request %u off=%d reset=%d\n", type,
+        platform_off_available, platform_reset_available);
+  if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    if (&sheng_display_standby_notify) sheng_display_standby_notify(true);
+    // Diagnostic: put "bootloader" in the reboot-reason cell (the verified autoreset path) before SYSTEM_OFF.
+    // If the PMIC turns the power-off into a restart, the tablet then lands in Fastboot instead of iPadOS.
+    uint8_t before = 0xff, after = 0xff;
+    boot_power_diag[0] = (int32_t)type;
+    boot_power_diag[3] = 1;
+    boot_power_diag[1] = halt_maps_ready
+        ? br_set_bootloader(halt_maps.obs, halt_maps.chn, &halt_maps.a, halt_maps.f.apid, &before, &after)
+        : -halt_maps_rc - 100;
+    boot_power_diag[3] = 2;
+    IOLog("[power] halt diag: cell %02x -> %02x rc=%d hold=%u\n", before, after, boot_power_diag[1], halt_hold);
+    if (halt_hold == 1) {
+      IOLog("[power] halt-hold=1: holding before SYSTEM_OFF\n");
+      boot_power_diag[3] = 6;
+      if (&boot_log_halt_flush) boot_log_halt_flush();
+      for (;;) __asm__ volatile("wfe");
+    }
+    IOLog("[power] issuing SYSTEM_OFF\n");
+    if (&boot_log_halt_flush) boot_log_halt_flush();
+    if (!platform_off_available) {
+      IOLog("[power] SYSTEM_OFF not offered by PSCI, holding\n");
+      boot_power_diag[3] = 5;
+      for (;;) __asm__ volatile("wfe");
+    }
+  }
+  return boot_power_dispatch(type, platform_off_available, platform_reset_available,
+                             platform_power_invoke);
+}
+static void autohalt_thread(void *arg, wait_result_t wr) {
+  (void)arg; (void)wr;
+  IOSleep(autohalt_s * 1000);
+  IOLog("[power] autohalt after %us\n", autohalt_s);
+  PEHaltRestart(kPEHaltCPU);
+}
+void boot_reset_install_platform(void) {
+  PE_parse_boot_argn("halt-hold", &halt_hold, sizeof halt_hold);
+  PE_parse_boot_argn("autohalt", &autohalt_s, sizeof autohalt_s);
+  if (autohalt_s) {
+    thread_t t;
+    if (kernel_thread_start_priority(autohalt_thread, NULL, BASEPRI_KERNEL, &t) == KERN_SUCCESS) thread_deallocate(t);
+  }
+  // Diagnostic: map the arbiter now; mapping is not safe once the halt path runs.
+  halt_maps_rc = open_maps(&halt_maps, 1);
+  if (!halt_maps_rc && halt_maps.f.owner != halt_maps.a.ee) halt_maps_rc = 5;
+  halt_maps_ready = !halt_maps_rc;
+  IOLog("[power] halt maps rc=%d apid=%d\n", halt_maps_rc, halt_maps.f.apid);
+  platform_off_available = (int32_t)psci(PsciFeatures, BootPowerOff) >= 0;
+  platform_reset_available = (int32_t)psci(PsciFeatures, BootPowerReset) >= 0;
+  int (*expected)(unsigned) = NULL;
+  const int installed = __atomic_compare_exchange_n(&PE_halt_restart, &expected,
+      platform_halt_restart, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  IOLog("[power] platform handler %s off=%d reset=%d\n",
+        installed ? "installed" : "retained", platform_off_available, platform_reset_available);
 }
 
 // The arbiter and the SDAM cell, read only. Fills text; returns 0 when the cell can be written (version known, APID found, owned by this EE).

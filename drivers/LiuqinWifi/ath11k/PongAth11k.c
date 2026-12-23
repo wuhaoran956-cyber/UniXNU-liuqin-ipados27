@@ -19,6 +19,7 @@ int mhi_init_hook(void);
 int nw_qrtr_mhi_register(void);
 void nw_qrtr_mhi_unregister(void);
 void lx_irq_raise_all(void);
+unsigned lx_next_wait_ms(unsigned maximum);
 
 struct nw_wifi_stats nw_wifi_stats;
 static int running;
@@ -31,12 +32,9 @@ static u32 last_wmi[8], wmi_count;
 static void registered(struct ieee80211_hw *hw) { registered_hw = hw; }
 static int station_identity(struct ieee80211_hw *hw)
 {
-    const u8 *perm = hw->wiphy->perm_addr;
-    /* QCA6490 without NV MAC falls back to random Qualcomm test prefix 00:03:7f:12:xx:xx */
-    const bool qcom_random = (perm[0] == 0x00 && perm[1] == 0x03 && perm[2] == 0x7f && perm[3] == 0x12);
-    if (is_valid_ether_addr(perm) && !qcom_random) return 0;
+    if (is_valid_ether_addr(hw->wiphy->perm_addr)) return 0;
     const u8 *data; size_t bytes;
-    if (!lx_plat->fw_get || lx_plat->fw_get("wlan_mac.bin", &data, &bytes)) return is_valid_ether_addr(perm) ? 0 : -ENODEV;
+    if (!lx_plat->fw_get || lx_plat->fw_get("wlan_mac.bin", &data, &bytes)) return -ENODEV;
     size_t start=0;
     for (size_t i=0;i<bytes;i++) if(data[i]=='=') start=i+1;
     u8 address[6]={0};unsigned count=0;
@@ -45,7 +43,7 @@ static int station_identity(struct ieee80211_hw *hw)
         if(value<0) {if(count)break;continue;}
         address[count/2]=(address[count/2]<<4)|value;count++;
     }
-    if(count!=12 || !is_valid_ether_addr(address)) return is_valid_ether_addr(perm) ? 0 : -EINVAL;
+    if(count!=12 || !is_valid_ether_addr(address)) return -EINVAL;
     struct ath11k *ar=hw->priv;
     memcpy(hw->wiphy->perm_addr,address,6);memcpy(ar->mac_addr,address,6);
     lx_log(6,"Pong: installed board station identity before WMI vdev creation");
@@ -80,6 +78,9 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)
         !p->dma_alloc || !p->dma_free || !p->dma_map || !p->dma_sync || !p->fw_get ||
         !b->cfg_read || !b->cfg_write || !b->msi_target || !b->map_phys) return -EINVAL;
     lx_plat = p; nw_board = b;
+    /* Enable O(1) DMA skb buffer pool (4 MiB) so packet RX/TX bypasses
+     * LiuqinWifiPlatform's linear-scan dmaAlloc/dmaFree + WC bzero path. */
+    nw_wifi_buffer_pool_configure(4 * 1024 * 1024);
     /* The shared station queues Ethernet MSDUs with HW_80211_ENCAP.
      * Configure WMI/HTT for that same mode before firmware resource setup;
      * Linux's default NATIVE_WIFI clears vif offload while our TX still
@@ -95,8 +96,22 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)
     if (r) {
         nw_wifi_stats.last_err = r;
         nw_qrtr_mhi_unregister();
+        nw_wifi_buffer_pool_configure(0);
         lx_log(3, "Pong ath11k PCI/MHI initialization failed: %d", r);
         return r;
+    }
+    /* Restore 512-byte PCIe MRRS (nw_pci.c clamps Device Control bits 14:12 to 128B). */
+    {
+        u32 ctl = 0;
+        if (!b->cfg_read(0x80000008, 2, &ctl)) {
+            u32 next = (ctl & ~0x7000u) | 0x2000u;
+            if (next != ctl) {
+                b->cfg_write(0x80000008, 2, next);
+                u32 after = 0;
+                b->cfg_read(0x80000008, 2, &after);
+                lx_log(6, "pci: MRRS restored %04x -> %04x", ctl, after);
+            }
+        }
     }
     running = 1; nw_wifi_stats.stage = 2;
     return 0;
@@ -121,21 +136,50 @@ int nw_wifi_step(void)
     if (firmware_error) return firmware_error;
     nw_sta_run();
     if (frames != nw_wifi_stats.frames) rx_flush();
-    return frames != nw_wifi_stats.frames || nw_sta_tx_pending();
+    return frames != nw_wifi_stats.frames || nw_sta_tx_pending() || lx_next_wait_ms(1000) == 0;
 }
 void nw_wifi_stop(void)
 {
     if (!running) return;
-    running = 0; pong_ath11k_pci_exit(); nw_qrtr_mhi_unregister();
+    running = 0; pong_ath11k_pci_exit(); nw_qrtr_mhi_unregister(); nw_wifi_buffer_pool_configure(0);
 }
 
 /* Optional extended diagnostic counters are not part of the station path.
  * Their absence is recorded rather than reporting firmware statistics that
  * were never requested or received. */
 void nw_wifi_htt_stats(int type) { lx_log(7, "ath11k: optional HTT counter type %d not requested", type); }
-void nw_wifi_rx_state(char *out, int n) { if (n > 0) snprintf(out, n, "RX frames=%u", nw_wifi_stats.frames); }
-void nw_wifi_ring_state(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k ring snapshot unavailable"); }
-void nw_wifi_tx_reasons(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k tx reason snapshot unavailable"); }
+void nw_wifi_rx_state(char *out, int n)
+{
+    if (n <= 0) return;
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    if (!hw || !hw->priv) { snprintf(out, n, "RX frames=%u", nw_wifi_stats.frames); return; }
+    struct ath11k *ar = hw->priv;
+    struct ath11k_base *ab = ar->ab;
+    u32 reo_err = 0;
+    for (int i = 0; i < DP_REO_DST_RING_MAX; ++i) reo_err += ab->soc_stats.hal_reo_error[i];
+    snprintf(out, n, "frames=%u err_ring=%u inv_rbm=%u hal_reo=%u",
+             nw_wifi_stats.frames, ab->soc_stats.err_ring_pkts, ab->soc_stats.invalid_rbm, reo_err);
+}
+void nw_wifi_ring_state(char *out, int n)
+{
+    if (n <= 0) return;
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    if (!hw || !hw->priv) { snprintf(out, n, "ath11k ring snapshot unavailable"); return; }
+    struct ath11k *ar = hw->priv;
+    snprintf(out, n, "tx_pending=%d", atomic_read(&ar->dp.num_tx_pending));
+}
+void nw_wifi_tx_reasons(char *out, int n)
+{
+    if (n <= 0) return;
+    struct ieee80211_hw *hw = nw_wifi_hw();
+    if (!hw || !hw->priv) { snprintf(out, n, "ath11k tx reason snapshot unavailable"); return; }
+    struct ath11k *ar = hw->priv;
+    struct ath11k_base *ab = ar->ab;
+    snprintf(out, n, "tx_pend=%d desc_na=%u/%u/%u misc_fail=%d",
+             atomic_read(&ar->dp.num_tx_pending),
+             ab->soc_stats.tx_err.desc_na[0], ab->soc_stats.tx_err.desc_na[1], ab->soc_stats.tx_err.desc_na[2],
+             atomic_read(&ab->soc_stats.tx_err.misc_fail));
+}
 
 static void says(int level, const char *format, va_list args)
 {

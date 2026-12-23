@@ -46,6 +46,9 @@
 #include <mach/mach_time.h>
 
 extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
+#include "ThermalCap.h"
+// v8 thermal cap level from ThermalProbe.cpp ([0] CPU); absent or 0 = no cap.
+extern "C" volatile uint8_t native_thermal_cap[2] __attribute__((weak_import));
 
 extern "C" {
 char native_cpufreq_row[120];
@@ -318,6 +321,11 @@ void governorThread(void *, wait_result_t) {
                 } else if (boost) want = l.count - 1;
                 else if (quiet[d] < 12)
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[l.count - 1]) ++want;
+            }
+            if (&native_thermal_cap && native_thermal_cap[0]) {
+                const unsigned top = thermal_cap_top(native_thermal_cap[0], l.count);
+                if (want > top) want = top;
+                if (cur[d] > top) {cur[d] = top; down[d] = 0; setLevel(d, top); ++changes[d];}
             }
             if (want > cur[d]) {
                 cur[d] = want; down[d] = 0; setLevel(d, want); ++changes[d];

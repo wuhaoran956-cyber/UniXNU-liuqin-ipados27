@@ -27,6 +27,8 @@ volatile uint32_t native_liuqin_gpu_stats[8];
 char native_liuqin_gpu_phase[64];
 char native_liuqin_gpu_log[2048];
 extern volatile uint32_t native_gpu_dcvs[15];
+// v8 thermal cap level from package/ThermalProbe.cpp ([1] GPU, 0..20); absent or 0 = no cap.
+extern volatile uint8_t native_thermal_cap[2] __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 }
@@ -622,7 +624,15 @@ static void run(void *, wait_result_t)
     native_liuqin_gpu_stats[0] = 8;
     const auto cp_status = PongAdrenoCpStart(&gmu);
     record("CP/Metal startup", unsigned(cp_status), gr.core_version, gr.hfi_version);
-    if (!cp_status) native_liuqin_gpu_stats[0] = 9;
+    if (!cp_status) {
+        unsigned io_coh = 1, owned_coh = 1;
+        PE_parse_boot_argn("gpu-coherent", &io_coh, sizeof(io_coh));
+        PE_parse_boot_argn("gpu-owned-coherent", &owned_coh, sizeof(owned_coh));
+        native_adreno_io_coherent = io_coh ? 1u : 0u;
+        native_adreno_owned_coherent = owned_coh ? 1u : 0u;
+        record("GPU IO-coherence", 0, native_adreno_io_coherent, native_adreno_owned_coherent);
+        native_liuqin_gpu_stats[0] = 9;
+    }
 }
 
 static uint64_t gmu_busy_ticks()
@@ -750,6 +760,11 @@ static void gpu_dcvs_loop(void *, wait_result_t)
             if (want < floor) want = floor;
         }
 
+        if (&native_thermal_cap != nullptr && native_thermal_cap[1]) {
+            const unsigned cap = native_thermal_cap[1] > 20u ? 20u : native_thermal_cap[1];
+            const unsigned top = PongAdrenoPowerLevelCount - (cap * (PongAdrenoPowerLevelCount - 1u) + 10u) / 20u;
+            if (want > top) want = top;
+        }
         if (want != cur) {
             const unsigned bus = PongAdrenoPowerLevels[PongAdrenoPowerLevelCount - want].bus;
             if (PongAdrenoGmuVotePerfLevel(&gmu, want, bus) == PongGpuSuccess) {

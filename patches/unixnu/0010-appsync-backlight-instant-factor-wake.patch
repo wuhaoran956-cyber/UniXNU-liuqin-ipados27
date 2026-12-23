@@ -1,0 +1,88 @@
+--- a/scripts/appsync/BacklightMode.m
++++ b/scripts/appsync/BacklightMode.m
+@@ -2,6 +2,11 @@
+ // CoreBrightness on iPadOS 27 selects VMBLControl when MobileGestalt reports IsVirtualDevice, and that control drops every brightness
+ // request. The board reports a virtual platform for AMFI (ADT vmm-present) and many other frameworks read the same answer, so it stays
+ // true. Only backboardd's choice changes: initBLControl: gets the mode a physical device gets (1 instead of 3).
++//
++// On GOP/NativeLegacyDisplay, CoreBrightness's CBFrameLink (@60.0Hz) never delivers vblank ticks, so a DisplayBrightnessFactorWithFade
++// ramp on display wake (0.0 -> 1.0 over 0.185s) never advances, leaving Factor stuck at 0.0 (physical nits = 0, Control Center slider
++// snapping to minimum and ignoring drags). Routing DisplayBrightnessFactorWithFade to instant DisplayBrightnessFactor completes the
++// wake transition immediately without waiting on CBFrameLink.
+ #import <Foundation/Foundation.h>
+ #import <objc/runtime.h>
+ #import <dlfcn.h>
+@@ -9,11 +14,51 @@
+ #import <string.h>
+ 
+ static BOOL (*originalInit)(id, SEL, long long);
++static BOOL (*originalBLSetProperty)(id, SEL, id, id, id);
++static BOOL (*originalBSISetProperty)(id, SEL, id, id, id);
+ 
+ static BOOL initBLControl(id self, SEL command, long long mode) {
+     return originalInit(self, command, mode == 3 ? 1 : mode);
+ }
+ 
++static id normalizeFactorProperty(id property) {
++    if ([property isKindOfClass:[NSDictionary class]]) {
++        NSMutableDictionary *copy = [property mutableCopy];
++        if (copy[@"DisplayBrightnessFadePeriod"]) {
++            copy[@"DisplayBrightnessFadePeriod"] = @(0.0);
++        }
++        return copy;
++    }
++    return property;
++}
++
++static BOOL blSetPropertyWithKey(id self, SEL command, id key, id property, id client) {
++    if ([key isKindOfClass:[NSString class]] && [key isEqualToString:@"DisplayBrightnessFactorWithFade"]) {
++        return originalBLSetProperty(self, command, @"DisplayBrightnessFactor", normalizeFactorProperty(property), client);
++    }
++    return originalBLSetProperty(self, command, key, property, client);
++}
++
++static BOOL bsiSetPropertyForKey(id self, SEL command, id property, id key, id client) {
++    if ([key isKindOfClass:[NSString class]] && [key isEqualToString:@"DisplayBrightnessFactorWithFade"]) {
++        return originalBSISetProperty(self, command, normalizeFactorProperty(property), @"DisplayBrightnessFactor", client);
++    }
++    return originalBSISetProperty(self, command, property, key, client);
++}
++
++static BOOL checkObjc3ArgsBoolReturn(Method method) {
++    if (!method || method_getNumberOfArguments(method) != 5) return NO;
++    char ret[16] = "";
++    method_getReturnType(method, ret, sizeof(ret));
++    if (!ret[0] || !strchr("Bc", ret[0])) return NO;
++    for (unsigned int i = 2; i < 5; i++) {
++        char arg[16] = "";
++        method_getArgumentType(method, i, arg, sizeof(arg));
++        if (arg[0] != '@') return NO;
++    }
++    return YES;
++}
++
+ __attribute__((constructor)) static void start(void) {
+     if (strcmp(getprogname(), "backboardd")) return;
+     @autoreleasepool {
+@@ -27,5 +72,19 @@
+         }
+         originalInit = (void *)method_setImplementation(method, (IMP)initBLControl);
+         NSLog(@"[UniXNU backlight] physical brightness control selected");
++
++        Method blSet = class_getInstanceMethod(objc_getClass("BLControl"), sel_registerName("setPropertyWithKey:property:client:"));
++        if (checkObjc3ArgsBoolReturn(blSet)) {
++            originalBLSetProperty = (void *)method_setImplementation(blSet, (IMP)blSetPropertyWithKey);
++            NSLog(@"[UniXNU backlight] BLControl DisplayBrightnessFactorWithFade -> instant DisplayBrightnessFactor");
++        } else {
++            Method bsiSet = class_getInstanceMethod(objc_getClass("BrightnessSystemInternal"), sel_registerName("setProperty:forKey:client:"));
++            if (checkObjc3ArgsBoolReturn(bsiSet)) {
++                originalBSISetProperty = (void *)method_setImplementation(bsiSet, (IMP)bsiSetPropertyForKey);
++                NSLog(@"[UniXNU backlight] BrightnessSystemInternal DisplayBrightnessFactorWithFade -> instant DisplayBrightnessFactor");
++            } else {
++                NSLog(@"[UniXNU backlight] setProperty ABI mismatch; fade hook inactive");
++            }
++        }
+     }
+-}
++}
+\ No newline at end of file

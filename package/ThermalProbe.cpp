@@ -33,6 +33,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "ThermalProbe.h"
+#include "ThermalCap.h"
 
 extern "C" {
 // [0] stage (0 off, 1 mapped, 2 sampled; 0x10 + n: window n did not map, n = controller for TM, 3 + controller for SROT),
@@ -44,6 +45,8 @@ volatile int32_t native_thermal_mc[THERMAL_CONTROLLERS][THERMAL_SENSORS];
 volatile uint32_t native_thermal_over[THERMAL_CONTROLLERS];
 // The hottest sensor of each group (ThermalProbe.h thermal_group_name) at the last sample, and since boot.
 volatile int32_t native_thermal_now[THERMAL_GROUPS], native_thermal_peak[THERMAL_GROUPS];
+// v8 closed-loop cap (ThermalCap.h), read by CpuFreqProbe.cpp and the GPU DCVS loop: [0] CPU level, [1] GPU level, 0 = no cap.
+volatile uint8_t native_thermal_cap[2];
 // Per frequency domain: [0] running kHz, [1] voted kHz, [2] enable register bit 0, [3] dcvs control, [4..6] the words at 0x300, 0x304
 // and 0x30c, [7] limit interrupt pending (0 or 1; 2: the distributor is not mapped).
 volatile uint32_t native_thermal_lmh[3][8];
@@ -77,6 +80,28 @@ uint32_t gCtrl[THERMAL_CONTROLLERS];
 bool gReady;
 volatile uint8_t gBusy;                 // one sampler at a time: a second caller leaves the values of the one in progress
 unsigned gPeriodMs;
+// thermal-cap=1 enables the loop; thermal-cap-cpu / thermal-cap-gpu override the clamp in degrees C (release 5 below).
+unsigned gCapMode, gCapCpuC = 90, gCapGpuC = 85;
+thermal_cap_axis gCapCpu, gCapGpu;
+
+void capUpdate() {
+    if (!gCapMode) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint64_t ms = ns / 1000000ull;
+    const thermal_cap_trip cpuTrip = {(int32_t)gCapCpuC * 1000, (int32_t)gCapCpuC * 1000 - 5000};
+    const thermal_cap_trip gpuTrip = {(int32_t)gCapGpuC * 1000, (int32_t)gCapGpuC * 1000 - 5000};
+    int32_t cpu = THERMAL_NONE;
+    for (unsigned g = THERMAL_GROUP_CPU_D0; g <= THERMAL_GROUP_CPU_D2; ++g)
+        if (native_thermal_now[g] != THERMAL_NONE && (cpu == THERMAL_NONE || native_thermal_now[g] > cpu)) cpu = native_thermal_now[g];
+    const int32_t gpu = native_thermal_now[THERMAL_GROUP_GPU];
+    thermal_cap_step(&gCapCpu, &cpuTrip, cpu, ms);
+    thermal_cap_step(&gCapGpu, &gpuTrip, gpu, ms);
+    if (native_thermal_cap[0] != gCapCpu.level || native_thermal_cap[1] != gCapGpu.level)
+        IOLog("[thermal cap] cpu=%u gpu=%u (cpu %d mC, gpu %d mC)\n", gCapCpu.level, gCapGpu.level, cpu, gpu);
+    native_thermal_cap[0] = gCapCpu.level;
+    native_thermal_cap[1] = gCapGpu.level;
+}
 uint64_t gLastAbs, gLastIdle[kCpus];
 thermal_limit gLimit[3];
 
@@ -187,6 +212,7 @@ extern "C" void sheng_thermal_sample(void) {
     if (!gReady || __atomic_test_and_set(&gBusy, __ATOMIC_ACQUIRE)) return;
     sampleTemperatures();
     sampleDomains();
+    capUpdate();
     native_thermal_info[1] = native_thermal_info[1] + 1;
     native_thermal_info[0] = 2;
     __atomic_clear(&gBusy, __ATOMIC_RELEASE);
@@ -196,6 +222,11 @@ extern "C" void sheng_thermal_probe(void) {
     unsigned mode = 0, periodMs = 0;
     PE_parse_boot_argn("thermal", &mode, sizeof(mode));
     PE_parse_boot_argn("thermal-ms", &periodMs, sizeof(periodMs));
+    PE_parse_boot_argn("thermal-cap", &gCapMode, sizeof(gCapMode));
+    PE_parse_boot_argn("thermal-cap-cpu", &gCapCpuC, sizeof(gCapCpuC));
+    PE_parse_boot_argn("thermal-cap-gpu", &gCapGpuC, sizeof(gCapGpuC));
+    if (gCapCpuC < 40 || gCapCpuC > 100) gCapCpuC = 90;
+    if (gCapGpuC < 40 || gCapGpuC > 95) gCapGpuC = 85;
     if (!mode || gReady || native_thermal_info[0]) return;
     native_thermal_info[2] = (mode & 0xff) | periodMs << 8;
     for (unsigned c = 0; c < THERMAL_CONTROLLERS; ++c) {

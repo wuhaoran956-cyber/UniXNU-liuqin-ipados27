@@ -548,12 +548,13 @@ bool isolation() {
  if(smmu.r(0xc00+4*plan.slot)!=plan.bank||smmu.r(0x800+4*plan.slot)!=0x80001c01)return fail("WiFi SID routing failed");
  dmaOwned=true;log(6,"exclusive SID1c01 native4K DMA and retained MSI landing page established");return true;
 }
-struct Block {uint32_t at,bytes;bool used;};Block blocks[16384];unsigned blockCount;
+constexpr unsigned kArenaBlocks = 16384;
+struct Block {uint32_t at,bytes;bool used;};Block blocks[kArenaBlocks];unsigned blockCount;
 void *dmaAlloc(size_t n,uint64_t *bus) {
  if(!bus||!n||n>ArenaBytes)return nullptr;n=(n+63)&~size_t(63);if(n>=4096)n=(n+4095)&~size_t(4095);
  uint32_t align=64;if(n>=4096){align=4096;while(align<n)align<<=1;}
  for(unsigned i=0;i<blockCount;i++){auto b=blocks[i];if(b.used)continue;uint64_t addr=Iova+4096+b.at;uint32_t pad=uint32_t((-addr)&(align-1));if(n>b.bytes||pad>b.bytes-n)continue;
-  unsigned extra=(pad?1:0)+(b.bytes>pad+n?1:0);if(blockCount+extra>16384)return nullptr;
+  unsigned extra=(pad?1:0)+(b.bytes>pad+n?1:0);if(blockCount+extra>kArenaBlocks)return nullptr;
   memmove(blocks+i+extra,blocks+i,(blockCount-i)*sizeof(Block));blockCount+=extra;unsigned at=i;
   if(pad)blocks[at++]={b.at,pad,false};blocks[at]={b.at+pad,uint32_t(n),true};if(b.bytes>pad+n)blocks[at+1]={uint32_t(b.at+pad+n),uint32_t(b.bytes-pad-n),false};
   *bus=Iova+4096+b.at+pad;void *p=arenaVa+b.at+pad;bzero(p,n);return p;
@@ -567,7 +568,8 @@ void *alloc(size_t n) {if(n>SIZE_MAX-16)return nullptr;auto p=static_cast<uint8_
 void freeHeap(void *p) {if(p){auto b=static_cast<uint8_t *>(p)-16;IOFreeData(b,*reinterpret_cast<size_t *>(b));}}
 void halt() {stopped=1;if(hostMmioReady){dbi.w(MsiEnable,0);parf.w(0x22c,0);}if(tlmm.v)pin(94,1u|1u<<9,0);IOLog("LiuqinWifi: worker stopped; DMA retained until reset\n");thread_terminate(current_thread());thread_block(THREAD_CONTINUE_NULL);__builtin_unreachable();}
 void poll() {native_wifi_stats[4]=(int32_t)__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED);if(nw_wifi_firmware_error()){log(3,"QCA6490 firmware failed; stop dispatcher and preserve normal iOS boot");halt();}if(initDeadline&&now()>initDeadline){log(3,"firmware initialization exceeded deadline");halt();}if(dmaOwned){unsigned fs=smmu.r(cbOffset+0x58);if(fs&0xc00001fe){IOLog("PongWifi: owned SMMU fault=%x FAR=%x%08x FSYNR0=%x\n",fs,smmu.r(cbOffset+0x64),smmu.r(cbOffset+0x60),smmu.r(cbOffset+0x68));halt();}}}
-void sleep(unsigned ms) {while(ms){poll();unsigned part=ms>100?100:ms;IOSleep(part);ms-=part;}poll();}
+void waitWorker(unsigned ms);
+void sleep(unsigned ms) {while(ms){poll();unsigned part=ms>100?100:ms;if(__atomic_load_n(&msiArrivals,__ATOMIC_RELAXED))waitWorker(part);else IOSleep(part);ms-=part;}poll();}
 int fwGet(const char *path,const uint8_t **data,size_t *size) {
  const char *name=path;for(const char *p=path;*p;p++)if(*p=='/')name=p+1;
  if(!strcmp(name,"wlan_mac.bin")) {
@@ -732,7 +734,7 @@ void worker(void *,wait_result_t) {
    if (!busy) {
     waitWorker(10);
     sliceStarted = now();
-   } else if (now() - sliceStarted >= 2) {
+   } else if (now() - sliceStarted >= 4) {
     thread_yield_to_preemption();
     sliceStarted = now();
    }

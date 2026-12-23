@@ -19,7 +19,9 @@ payload-radix-root-at-startup.patch
 memwired-booter-size-accounting.patch
 platform-error-name-address.patch
 window-outside-memory-adoption.patch
-liuqin-iconservices-memlimit.patch
+arm64-memorystatus-idle-warn.patch
+arm64-ui-critical-tg-ageout.patch
+liuqin-platform-sleep-hook.patch
+liuqin-media-audio-session.patch
 liuqin-union-one-volume.patch
 liuqin-bindfs-stable-fsid-uuid.patch
-iokit-platform-serial-string.patch

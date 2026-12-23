@@ -1,0 +1,41 @@
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -8501,8 +8501,9 @@
+ 
+ 			if (PE_get_default("sleep-disabled", &gSleepDisabledFlag, sizeof(gSleepDisabledFlag))) {
+ 				DLOG("Setting gSleepDisabledFlag to %u from device tree\n", gSleepDisabledFlag);
+-				if (test_sleep_in_vm && gSleepDisabledFlag) {
+-					DLOG("Clearing gSleepDisabledFlag due to test_sleep_in_vm boot-arg\n");
++				unsigned _platform_sleep = 0;
++				if ((test_sleep_in_vm || (PE_parse_boot_argn("platform-sleep", &_platform_sleep, sizeof(_platform_sleep)) && _platform_sleep == 1)) && gSleepDisabledFlag) {
++					DLOG("Clearing gSleepDisabledFlag due to test_sleep_in_vm or platform-sleep=1 boot-arg\n");
+ 					gSleepDisabledFlag = 0;
+ 				}
+ 			}
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -1140,6 +1140,12 @@
+ #if CONFIG_CPU_COUNTERS
+ 		mt_sleep();
+ #endif /* CONFIG_CPU_COUNTERS */
++		extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(TRUE);
++			arm_init_cpu(cpu_data_ptr, 0);
++		}
++
+ 		/* ARM64-specific preparation */
+ #if APPLEVIRTUALPLATFORM
+ 		extern bool test_sleep_in_vm;
+@@ -1184,6 +1190,11 @@
+ 			*(volatile uint32_t *)(cpu_data_ptr->coresight_base[CORESIGHT_ED] + ARM_DEBUG_OFFSET_DBGPRCR) = 0;
+ 		}
+ 
++		extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(FALSE);
++		}
++
+ 		/* ARM64-specific preparation */
+ #if APPLEVIRTUALPLATFORM
+ 		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));

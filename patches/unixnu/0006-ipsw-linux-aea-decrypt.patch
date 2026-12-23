@@ -1,0 +1,63 @@
+--- a/scripts/unixnu/ipsw.py
++++ b/scripts/unixnu/ipsw.py
+@@ -337,23 +337,43 @@ def decrypt_aea(path):
+         if data.get('aea_sha256') == json.loads(path.with_suffix(path.suffix + '.json').read_text()).get('sha256') \
+                 and data.get('size') == out.stat().st_size:
+             return out
+-    if platform.system() != 'Darwin':
+-        raise Error(f'{path.name} is AEA encrypted; decrypting it needs macOS /usr/bin/aea')
+-    tool('aea', 'macOS /usr/bin/aea decrypts AEA disk images')
+-    ipsw = tool('ipsw', 'the ipsw tool fetches the AEA key (brew install blacktop/tap/ipsw)')
+-    log(f'ipsw: fetching the AEA key of {path.name}')
+-    result = subprocess.run([ipsw, 'fw', 'aea', '--key', str(path)], capture_output=True, text=True)
+-    keys = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith('base64:')]
+-    if result.returncode or len(keys) != 1:
+-        raise Error(f'could not fetch the AEA key of {path.name}: {result.stderr.strip()[-300:]}')
+-    partial = out.with_suffix(out.suffix + '.partial')
+-    log(f'ipsw: decrypting {path.name}')
+-    result = subprocess.run(['/usr/bin/aea', 'decrypt', '-i', str(path), '-o', str(partial), '-key-value', keys[0]],
+-                            capture_output=True, text=True)
+-    if result.returncode:
+-        partial.unlink(missing_ok=True)
+-        raise Error(f'aea decrypt of {path.name} failed: {result.stderr.strip()[-300:]}')
+-    partial.rename(out)
++    if platform.system() != 'Darwin':
++        import shutil
++        ipsw = tool('ipsw', 'install blacktop/ipsw to decrypt AEA disk images on Linux')
++        tmp_dir = out.parent / f'.{out.name}.aea-tmp'
++        shutil.rmtree(tmp_dir, ignore_errors=True)
++        tmp_dir.mkdir(parents=True, exist_ok=True)
++        log(f'ipsw: decrypting {path.name} with ipsw fw aea')
++        result = subprocess.run([ipsw, 'fw', 'aea', str(path), '--output', str(tmp_dir)],
++                                capture_output=True, text=True)
++        if result.returncode:
++            shutil.rmtree(tmp_dir, ignore_errors=True)
++            raise Error(f'ipsw fw aea decrypt of {path.name} failed: {(result.stderr or result.stdout).strip()[-400:]}')
++        decrypted = tmp_dir / out.name
++        if not decrypted.is_file():
++            files = [p for p in tmp_dir.iterdir() if p.is_file()]
++            if len(files) != 1:
++                shutil.rmtree(tmp_dir, ignore_errors=True)
++                raise Error(f'ipsw fw aea produced {len(files)} files for {path.name}, expected {out.name}')
++            decrypted = files[0]
++        decrypted.replace(out)
++        shutil.rmtree(tmp_dir, ignore_errors=True)
++    else:
++        tool('aea', 'macOS /usr/bin/aea decrypts AEA disk images')
++        ipsw = tool('ipsw', 'the ipsw tool fetches the AEA key (brew install blacktop/tap/ipsw)')
++        log(f'ipsw: fetching the AEA key of {path.name}')
++        result = subprocess.run([ipsw, 'fw', 'aea', '--key', str(path)], capture_output=True, text=True)
++        keys = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith('base64:')]
++        if result.returncode or len(keys) != 1:
++            raise Error(f'could not fetch the AEA key of {path.name}: {result.stderr.strip()[-300:]}')
++        partial = out.with_suffix(out.suffix + '.partial')
++        log(f'ipsw: decrypting {path.name}')
++        result = subprocess.run(['/usr/bin/aea', 'decrypt', '-i', str(path), '-o', str(partial), '-key-value', keys[0]],
++                                capture_output=True, text=True)
++        if result.returncode:
++            partial.unlink(missing_ok=True)
++            raise Error(f'aea decrypt of {path.name} failed: {result.stderr.strip()[-300:]}')
++        partial.rename(out)
+     source = json.loads(path.with_suffix(path.suffix + '.json').read_text())
+     record.write_text(json.dumps({'member': source.get('member'), 'aea_sha256': source.get('sha256'),
+                                   'size': out.stat().st_size, 'sha256': sha256_file(out)}, indent=2) + '\n')

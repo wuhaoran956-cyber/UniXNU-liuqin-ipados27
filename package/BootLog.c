@@ -76,23 +76,21 @@ extern volatile uint32_t native_touch_stage_done __attribute__((weak_import));
 extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile uint32_t native_touch_diag[8] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
+extern char native_sleep_obs_row[256] __attribute__((weak_import));
+extern char native_sleep_obs_pins[256] __attribute__((weak_import));
+extern volatile uint32_t native_sleep_board_stats[10] __attribute__((weak_import));
+struct boot_armcpu_sleep_stats {
+    uint32_t phase, entries, spurious, last_intid, last_reason, cpu_off_failures;
+    uint64_t asleep_ticks;
+    uint32_t masked, ticks, unarmed;
+};
+extern volatile struct boot_armcpu_sleep_stats armcpu_sleep_stats __attribute__((weak_import));
+extern volatile int32_t armcpu_sleep_last_cpu_off_rc __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
-extern volatile int32_t native_backlight_diag[32] __attribute__((weak_import));
-extern volatile int32_t native_backlight_request[6] __attribute__((weak_import));
 extern volatile uint32_t native_usb_stats[54] __attribute__((weak_import));
 extern volatile int32_t native_adsp_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
-extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
-extern volatile int32_t native_charger_auth_stats[32] __attribute__((weak_import));
-extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
-extern void sheng_thermal_sample(void) __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_stage __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_boosts __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_frame[2] __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_throttle[9] __attribute__((weak_import));
-extern volatile uint32_t native_cpufreq_ramp[9] __attribute__((weak_import));
 extern volatile uint32_t native_board_clock[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_audio_tdm[5] __attribute__((weak_import));
@@ -121,8 +119,8 @@ extern size_t sheng_bluetooth_hci_dump(char *, size_t, uint64_t *) __attribute__
 enum {
     LogBlock = 4096,
     LogMsgFirst = 1,
-    LogMsgBlocks = 128,
-    LogSlotFirst = 129,
+    LogMsgBlocks = 32,
+    LogSlotFirst = 33,
     LogSlotBlocks = 16,
     LogPeriodMs = 2000,
     LogMaxErrors = 3,
@@ -351,37 +349,35 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &native_backlight_stats ? native_backlight_stats[9] : 0,
              &native_cpufreq_row ? native_cpufreq_row : "");
     at = put_line(out, at, cap, row);
-    snprintf(row, sizeof row,
-             "[bl] calls=%d nits=%d brt=%d nokey=%d en=0x%x flags=%d off=%d on=%d goal=%d",
-             &native_backlight_diag ? native_backlight_diag[0] : 0,
-             &native_backlight_diag ? native_backlight_diag[1] : 0,
-             &native_backlight_diag ? native_backlight_diag[2] : 0,
-             &native_backlight_diag ? native_backlight_diag[3] : 0,
-             &native_backlight_diag ? native_backlight_diag[4] : 0,
-             &native_backlight_diag ? native_backlight_diag[5] : 0,
-             &native_backlight_diag ? native_backlight_diag[6] : 0,
-             &native_backlight_diag ? native_backlight_diag[7] : 0,
-             &native_backlight_request ? native_backlight_request[0] : 0);
-    at = put_line(out, at, cap, row);
-    snprintf(row, sizeof row,
-             "[bl keys] %08x %08x %08x %08x | %08x %08x %08x %08x cnt=%d kind=%d/%d v=%08x%08x c=%d/%d/%d",
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[8] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[9] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[10] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[11] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[12] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[13] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[14] : 0),
-             (unsigned)(&native_backlight_diag ? native_backlight_diag[15] : 0),
-             &native_backlight_diag ? native_backlight_diag[17] : 0,
-             &native_backlight_diag ? native_backlight_diag[18] : 0,
-             &native_backlight_diag ? native_backlight_diag[19] : 0,
-             &native_backlight_diag ? (unsigned)native_backlight_diag[21] : 0,
-             &native_backlight_diag ? (unsigned)native_backlight_diag[20] : 0,
-             &native_backlight_diag ? native_backlight_diag[22] : 0,
-             &native_backlight_diag ? native_backlight_diag[23] : 0,
-             &native_backlight_diag ? native_backlight_diag[24] : 0);
-    at = put_line(out, at, cap, row);
+
+    if (&native_sleep_obs_row && native_sleep_obs_row[0]) {
+        snprintf(row, sizeof row, "[sleep-obs] %.220s", native_sleep_obs_row);
+        at = put_line(out, at, cap, row);
+        if (&native_sleep_obs_pins && native_sleep_obs_pins[0]) {
+            snprintf(row, sizeof row, "[sleep-obs pins] %.220s", native_sleep_obs_pins);
+            at = put_line(out, at, cap, row);
+        }
+    }
+    if ((&native_sleep_board_stats && native_sleep_board_stats[0]) ||
+        (&armcpu_sleep_stats && (armcpu_sleep_stats.phase || armcpu_sleep_stats.entries))) {
+        const uint64_t ms = (&armcpu_sleep_stats && freq) ? (armcpu_sleep_stats.asleep_ticks * 1000ULL / freq) : 0ULL;
+        snprintf(row, sizeof row,
+                 "[sleep] reg=0x%x ph=%u ent=%u rsn=%u intid=%u off_fail=%u off_rc=%d ms=%llu prep=%u/%u pwr=%u rej=%u/%u",
+                 &native_sleep_board_stats ? native_sleep_board_stats[0] : 0u,
+                 &armcpu_sleep_stats ? armcpu_sleep_stats.phase : 0u,
+                 &armcpu_sleep_stats ? armcpu_sleep_stats.entries : 0u,
+                 &armcpu_sleep_stats ? armcpu_sleep_stats.last_reason : 0u,
+                 &armcpu_sleep_stats ? armcpu_sleep_stats.last_intid : 0u,
+                 &armcpu_sleep_stats ? armcpu_sleep_stats.cpu_off_failures : 0u,
+                 &armcpu_sleep_last_cpu_off_rc ? armcpu_sleep_last_cpu_off_rc : 0,
+                 (unsigned long long)ms,
+                 &native_sleep_board_stats ? native_sleep_board_stats[1] : 0u,
+                 &native_sleep_board_stats ? native_sleep_board_stats[2] : 0u,
+                 &native_sleep_board_stats ? native_sleep_board_stats[3] : 0u,
+                 &native_sleep_board_stats ? native_sleep_board_stats[4] : 0u,
+                 &native_sleep_board_stats ? native_sleep_board_stats[5] : 0u);
+        at = put_line(out, at, cap, row);
+    }
 
     snprintf(row, sizeof row,
              "[io] usb=%d/id=0x%x/smmu=0x%x/rep=0x%x/pwr=%u adsp=%d/err=%d/fw=%d/ch=0x%x bat=%d/%d%%/mv=%d/ma=%d rtc=0x%x/%u",
@@ -401,22 +397,6 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &native_board_clock ? native_board_clock[0] : 0u,
              &native_board_clock ? native_board_clock[7] : 0u);
     at = put_line(out, at, cap, row);
-
-    if (&native_charger_stats && &native_charger_auth_stats && &native_battery_stats && native_battery_stats[0] > 0) {
-        const volatile int32_t *c = native_charger_stats;
-        snprintf(row, sizeof row,
-                 "[chg] on=%d type=%d adp=%d real=%d lim=%d max=%d mv=%d ma=%d st=%d ct=%d th=%d chg=%d w=%d fl=0x%x sets=%d tries=%d port=%d res=%d",
-                 c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12],
-                 (unsigned)c[13], (unsigned)(c[14] & 0xff), (unsigned)((c[14] >> 8) & 0xff),
-                 (unsigned)((c[14] >> 16) & 0xff), c[15]);
-        at = put_line(out, at, cap, row);
-        const volatile int32_t *a = native_charger_auth_stats;
-        snprintf(row, sizeof row,
-                 "[auth] st=%d gen=%d res=%d last=%d gv=0x%x av=0x%x pend=0x%x rd=%d wr=%d err=%d to=%d retry=%d host=%d diag=0x%x",
-                 a[0], a[1], a[2], a[3], (unsigned)a[4], (unsigned)a[5], (unsigned)a[6],
-                 a[7], a[8], a[9], a[10], a[11], a[12], (unsigned)a[13]);
-        at = put_line(out, at, cap, row);
-    }
 
     if (&native_dpu_stats && native_dpu_stats[0]) {
         const uint32_t frames = native_dpu_stats[6] - native_dpu_stats[5];
@@ -458,23 +438,6 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
              &armcpu_core_sgi ? armcpu_core_sgi[6] : 0u, &armcpu_core_sgi ? armcpu_core_sgi[7] : 0u);
     at = put_line(out, at, cap, row);
 
-    if (&native_cpufreq_gov && &native_cpufreq_stage) {
-        const volatile uint32_t *g = native_cpufreq_gov;
-        snprintf(row, sizeof row, "[cpugov] st=%u boost=%u frame=%u/%u d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u",
-                 native_cpufreq_stage,
-                 &native_cpufreq_boosts ? native_cpufreq_boosts : 0u,
-                 &native_cpufreq_frame ? native_cpufreq_frame[0] : 0u, &native_cpufreq_frame ? native_cpufreq_frame[1] : 0u,
-                 g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8]);
-        at = put_line(out, at, cap, row);
-        if (&native_cpufreq_throttle && &native_cpufreq_ramp) {
-            const volatile uint32_t *t = native_cpufreq_throttle, *r = native_cpufreq_ramp;
-            snprintf(row, sizeof row, "[cpu thr] d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u | ramp d0=%u/%u/%u d1=%u/%u/%u d2=%u/%u/%u",
-                     t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8],
-                     r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
-            at = put_line(out, at, cap, row);
-        }
-    }
-
     if (&native_battery_raw && native_battery_raw[7]) {
         snprintf(row, sizeof row,
                  "[bat raw] cap=%d g1=%d/%d g2=%d/%d temp=%d ua=%d valid=0x%x",
@@ -482,12 +445,6 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
                  native_battery_raw[3], native_battery_raw[4], native_battery_raw[5],
                  native_battery_raw[6], (uint32_t)native_battery_raw[7]);
         at = put_line(out, at, cap, row);
-    }
-
-    if (&sheng_thermal_row) {
-        if (&sheng_thermal_sample) sheng_thermal_sample();
-        for (unsigned ti = 0; ti < 3; ++ti)
-            if (sheng_thermal_row(ti, row, sizeof row)) at = put_line(out, at, cap, row);
     }
 
     if (&native_audio_stats && native_audio_stats[0]) {
@@ -539,6 +496,26 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
                      d->writes, d->frames_total, d->gaps, d->gap_frames,
                      d->host_clock, d->host_clock_result);
             at = put_line(out, at, cap, row);
+            snprintf(row, sizeof row,
+                     "[audio-hal-io] iof=%u ahead=%d..%d skew=%d..%d ov=%u in_miss=%u unk=%u",
+                     d->io_frames, d->ahead_min, d->ahead_max, d->skew_min, d->skew_max,
+                     d->overlaps, d->in_misses, d->count);
+            at = put_line(out, at, cap, row);
+            const ShengAudioTrace *tr = (const ShengAudioTrace *)((const uint8_t *)d - SHENG_AUDIO_DIAG_OFFSET + SHENG_AUDIO_TRACE_OFFSET);
+            const uint32_t tn = tr->count < SHENG_AUDIO_TRACE_SLOTS ? tr->count : SHENG_AUDIO_TRACE_SLOTS;
+            char tbuf[220];
+            size_t tpos = (size_t)snprintf(tbuf, sizeof tbuf, "[audio-trace] n=%u", tr->count);
+            for (uint32_t ti = 0; ti < tn && tpos + 16 < sizeof tbuf; ++ti) {
+                const uint32_t sel = tr->entry[ti][0], info = tr->entry[ti][1];
+                if (!(info & 3u)) continue; /* log sets (1) and failures (2) */
+                const char c0 = (char)((sel >> 24) & 0x7f), c1 = (char)((sel >> 16) & 0x7f),
+                           c2 = (char)((sel >> 8) & 0x7f), c3 = (char)(sel & 0x7f);
+                tpos += (size_t)snprintf(tbuf + tpos, sizeof tbuf - tpos, " %u:%c%c%c%c/%x",
+                                         info >> 24,
+                                         c0 >= 32 ? c0 : '.', c1 >= 32 ? c1 : '.',
+                                         c2 >= 32 ? c2 : '.', c3 >= 32 ? c3 : '.', info & 0xffu);
+            }
+            at = put_line(out, at, cap, tbuf);
         }
     }
 
@@ -765,7 +742,49 @@ static void writer(void *arg, wait_result_t wait_result)
     }
 }
 
+extern char *debug_buf_base __attribute__((weak_import));
+extern char *debug_buf_ptr __attribute__((weak_import));
+
 void boot_log_panic_flush(void)
+{
+    if (__atomic_exchange_n(&boot_log_panicked, 1, __ATOMIC_ACQ_REL)) return;
+    const struct boot_log_header *live = boot_log_live;
+    if (!live || !boot_log_panic_buffer || !native_ufs_log_panic()) return;
+    struct boot_log_header h = *live;
+    const uint32_t cap = LogMsgBlocks * LogBlock;
+    uint32_t n = copy_msgbuf(boot_log_panic_buffer);
+    if (&debug_buf_base && &debug_buf_ptr && debug_buf_base && debug_buf_ptr > debug_buf_base) {
+        uintptr_t diff = (uintptr_t)(debug_buf_ptr - debug_buf_base);
+        if (diff > 16384u) diff = 16384u;
+        const char hdr[] = "\n=== PANIC DEBUG_BUF ===\n";
+        const uint32_t hdr_len = (uint32_t)(sizeof(hdr) - 1);
+        const uint32_t add = hdr_len + (uint32_t)diff;
+        if (add < cap) {
+            if (n + add > cap) {
+                const uint32_t keep = cap - add;
+                memmove(boot_log_panic_buffer, boot_log_panic_buffer + (n - keep), keep);
+                n = keep;
+            }
+            memcpy(boot_log_panic_buffer + n, hdr, hdr_len);
+            n += hdr_len;
+            memcpy(boot_log_panic_buffer + n, debug_buf_base, (size_t)diff);
+            n += (uint32_t)diff;
+        }
+    }
+    h.msg_bytes = n;
+    h.msg_mode = 0;
+    h.rounds++;
+    h.state = 5;
+    native_ufs_log_write(LogMsgFirst, LogMsgBlocks, boot_log_panic_buffer);
+    memset(boot_log_panic_buffer, 0, LogBlock);
+    memcpy(boot_log_panic_buffer, &h, sizeof h);
+    native_ufs_log_write(0, 1, boot_log_panic_buffer);
+    native_ufs_log_sync();
+}
+
+/* v7 test framework: the halt path calls this after its [power] lines are in msgbuf. It writes msgbuf and the
+ * header (state 6) through the same polled path the panic flush uses, so the last step survives without the writer. */
+void boot_log_halt_flush(void)
 {
     if (__atomic_exchange_n(&boot_log_panicked, 1, __ATOMIC_ACQ_REL)) return;
     const struct boot_log_header *live = boot_log_live;
@@ -774,7 +793,7 @@ void boot_log_panic_flush(void)
     h.msg_bytes = copy_msgbuf(boot_log_panic_buffer);
     h.msg_mode = 0;
     h.rounds++;
-    h.state = 5;
+    h.state = 6;
     native_ufs_log_write(LogMsgFirst, LogMsgBlocks, boot_log_panic_buffer);
     memset(boot_log_panic_buffer, 0, LogBlock);
     memcpy(boot_log_panic_buffer, &h, sizeof h);
