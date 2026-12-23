@@ -144,6 +144,10 @@ jobs:
             echo "14ba21b87f3eb720dc6df42c02c40e85ab58c506053ea7a147215182c1d3d7c0  ipsw.tar.gz" | shasum -a 256 -c -
             tar -xzf ipsw.tar.gz -C "$RUNNER_TEMP/host-tools/bin" ipsw
             brew install mtools
+            for p in /usr/local/opt/llvm /usr/local/opt/lld /opt/homebrew/opt/llvm /opt/homebrew/opt/lld; do
+              sudo mkdir -p "$p"
+              sudo ln -sfn "$RUNNER_TEMP/host-tools/bin" "$p/bin"
+            done
             echo "$RUNNER_TEMP/host-tools/bin" >> "$GITHUB_PATH"
             export PATH="$RUNNER_TEMP/host-tools/bin:$PATH"
             for tool in ipsw llvm-objcopy ld.lld mcopy glslc dtc bison nasm; do command -v "$tool"; done
