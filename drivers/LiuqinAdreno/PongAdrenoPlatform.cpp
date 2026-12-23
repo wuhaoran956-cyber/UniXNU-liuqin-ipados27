@@ -624,15 +624,7 @@ static void run(void *, wait_result_t)
     native_liuqin_gpu_stats[0] = 8;
     const auto cp_status = PongAdrenoCpStart(&gmu);
     record("CP/Metal startup", unsigned(cp_status), gr.core_version, gr.hfi_version);
-    if (!cp_status) {
-        unsigned io_coh = 1, owned_coh = 1;
-        PE_parse_boot_argn("gpu-coherent", &io_coh, sizeof(io_coh));
-        PE_parse_boot_argn("gpu-owned-coherent", &owned_coh, sizeof(owned_coh));
-        native_adreno_io_coherent = io_coh ? 1u : 0u;
-        native_adreno_owned_coherent = owned_coh ? 1u : 0u;
-        record("GPU IO-coherence", 0, native_adreno_io_coherent, native_adreno_owned_coherent);
-        native_liuqin_gpu_stats[0] = 9;
-    }
+    if (!cp_status) native_liuqin_gpu_stats[0] = 9;
 }
 
 static uint64_t gmu_busy_ticks()
