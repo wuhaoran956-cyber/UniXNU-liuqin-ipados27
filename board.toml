@@ -250,7 +250,7 @@ kernel_args = [
 ]
 
 [payload.runtime]
-tool = "../device/scripts/build-liuqin-runtime.py"
+tool = "scripts/build-liuqin-runtime.py"
 target = "ios27"
 build = "24A446"
 data_gib = 200
