@@ -153,6 +153,16 @@ jobs:
             echo "14ba21b87f3eb720dc6df42c02c40e85ab58c506053ea7a147215182c1d3d7c0  ipsw.tar.gz" | shasum -a 256 -c -
             tar -xzf ipsw.tar.gz -C "$RUNNER_TEMP/host-tools/bin" ipsw
             brew install mtools
+            # EDK II CLANGPDB (package + firmware) needs a clang whose version matches lld-link.
+            # llvm-tools ships no clang, so the sibling lookup fell back to Xcode clang 21 vs LLD 20.1.8.
+            # Keep this clang 20 off PATH so kernel/runtime builds still use Xcode clang.
+            ./bin/micromamba create -y -p "$RUNNER_TEMP/clang20" --override-channels -c conda-forge clang=20
+            mkdir -p "$RUNNER_TEMP/clangpdb"
+            ln -sfn "$RUNNER_TEMP/clang20/bin/clang" "$RUNNER_TEMP/clangpdb/clang"
+            for t in lld-link llvm-lib llvm-rc; do ln -sfn "$RUNNER_TEMP/host-tools/bin/$t" "$RUNNER_TEMP/clangpdb/$t"; done
+            "$RUNNER_TEMP/clangpdb/clang" --version | head -1
+            "$RUNNER_TEMP/clangpdb/lld-link" --version | head -1
+            echo "CLANG_BIN=$RUNNER_TEMP/clangpdb" >> "$GITHUB_ENV"
             for p in /usr/local/opt/llvm /usr/local/opt/lld /opt/homebrew/opt/llvm /opt/homebrew/opt/lld; do
               sudo mkdir -p "$p"
               sudo ln -sfn "$RUNNER_TEMP/host-tools/bin" "$p/bin"
