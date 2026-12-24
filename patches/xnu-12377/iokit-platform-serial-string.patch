@@ -3,9 +3,9 @@ index 76555f6..9ba2b97 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
 @@ -1455,9 +1455,29 @@ IOPlatformExpert::publishPlatformUUIDAndSerial( void )
-	if (!gIOPlatformUUIDAndSerialDone) {
-		// Parse the serial-number data and publish a user-readable string
-		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+ 	if (!gIOPlatformUUIDAndSerialDone) {
+ 		// Parse the serial-number data and publish a user-readable string
+ 		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
 -			OSData* mydata = (OSData*) (getProvider()->getProperty("serial-number"));
 +			OSData* mydata = OSDynamicCast(OSData, getProvider()->getProperty("serial-number"));
  			if (mydata != NULL) {
