@@ -668,8 +668,23 @@ void publishMacDT(const uint8_t m[6]) {
 }
 void worker(void *,wait_result_t) {
  thread_set_thread_name(current_thread(), "liuqin-wifi");
- // Publish MAC into /chosen before wifid/MobileGestalt starts (matches UniXNU-sheng WifiProbe.cpp).
- {static const uint8_t kEarlyMac[6]={0x00,0x03,0x7f,0x12,0xbe,0x80};publishMacDT(kEarlyMac);}
+ // Publish stable locally-administered MAC into /chosen before wifid/MobileGestalt starts
+ // (avoid Qualcomm test OUI 00:03:7f:12 so Settings > General > About shows the same LAA MAC).
+ {
+  uint8_t earlyMac[6]={0x02,0x4c,0x69,0x75,0x71,0x6e};
+  const uint8_t *macData=nullptr; size_t macSize=0;
+  if(!fwGet("wlan_mac.bin",&macData,&macSize) && macData && macSize) {
+   size_t start=0; for(size_t i=0;i<macSize;i++) if(macData[i]=='=') start=i+1;
+   uint8_t parsed[6]={0}; unsigned cnt=0;
+   for(size_t i=start;i<macSize && cnt<12;i++) {
+    uint8_t c=macData[i]; int v=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
+    if(v<0){if(cnt)break;continue;}
+    parsed[cnt/2]=uint8_t((parsed[cnt/2]<<4)|v); cnt++;
+   }
+   if(cnt==12 && !(parsed[0]&1)) memcpy(earlyMac,parsed,6);
+  }
+  publishMacDT(earlyMac);
+ }
  native_wifi_stats[0] = 1;
  // UFS owns another SID on the same APPSSMMU: serialize initial bank lease.
  unsigned n=0;for(;n<180&&!pong_ufs_ready();n++)IOSleep(500);

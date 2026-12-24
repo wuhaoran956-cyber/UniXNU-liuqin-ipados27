@@ -250,7 +250,7 @@ kernel_args = [
 ]
 
 [payload.runtime]
-tool = "scripts/build-boot-runtime.py"
+tool = "../device/scripts/build-liuqin-runtime.py"
 target = "ios27"
 build = "24A446"
 data_gib = 200
@@ -284,6 +284,13 @@ owned_memory_outside_reserved = ["0x80000000:0x80000000"]
 packed_data_ramdisk = true
 persistent_data = true
 unique_chip_id = "required"
+
+[adt.root.string]
+# Matches Apple iPad17,3 (J820AP, iPad Pro 13-inch M5 Wi-Fi 256 GB) for Settings > General > About.
+# serial-number is intentionally omitted to avoid fabricating an Apple serial number.
+"model-number" = "MDYJ4"
+"region-info" = "LL/A"
+"regulatory-model-number" = "A3360"
 
 [adt.product.string]
 model = "J820AP"

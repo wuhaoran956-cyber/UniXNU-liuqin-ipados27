@@ -262,8 +262,33 @@ extern "C" const OSMetaClass *native_source_storage_parent(void)
     return storageParent;
 }
 
-// The Data seed the loader placed in /chosen/memory-map. Its disk starts after UFS, whose store window
-// keeps the changed pages of the seed when the board enables persistence.
+static bool wait_for_disk_media(IOService *disk, unsigned timeout_ms)
+{
+    for (unsigned waited = 0; waited < timeout_ms; waited += 10) {
+        OSDictionary *matching = IOService::serviceMatching("IOMedia");
+        OSIterator *iter = matching ? IOService::getMatchingServices(matching) : nullptr;
+        OSSafeReleaseNULL(matching);
+        bool found = false;
+        if (iter) {
+            while (OSObject *obj = iter->getNextObject()) {
+                IOService *media = OSDynamicCast(IOService, obj);
+                if (!media || media->getProperty("Whole") != kOSBooleanTrue) continue;
+                unsigned depth = 0;
+                for (IOService *p = media; p && depth++ < 16; p = p->getProvider()) {
+                    if (p == disk) { found = true; break; }
+                }
+                if (found) break;
+            }
+            iter->release();
+        }
+        if (found) return true;
+        IOSleep(10);
+    }
+    return false;
+}
+
+// Start NativeRamBlock before UFS so the 200 GiB persistent Data disk claims disk0
+// (libMobileGestalt reads TotalDiskCapacity from disk0). attachStore() runs later after UFS is up.
 static void start_data_disk(IOService *provider)
 {
     IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
@@ -274,7 +299,8 @@ static void start_data_disk(IOService *provider)
     if (!disk) panic("SourceStorage: cannot allocate the Data disk");
     const char *step = !disk->init() ? "init" : !disk->attach(provider) ? "attach" : !disk->start(provider) ? "start" : nullptr;
     if (step) panic("SourceStorage: Data disk %s failed", step);
-    printf("SourceStorage: Data disk started\n");
+    const bool ready = wait_for_disk_media(disk, 500);
+    printf("SourceStorage: Data disk started (media=%d)\n", ready ? 1 : 0);
 }
 
 extern "C" void native_source_storage_start(void)
@@ -313,6 +339,7 @@ extern "C" void native_source_storage_start(void)
     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
     IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
     if (!provider) panic("SourceStorage: platform root unavailable");
+    start_data_disk(provider);
     storageDriver = native_ufs_source_create();
     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
     const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
@@ -321,7 +348,6 @@ extern "C" void native_source_storage_start(void)
         panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
               native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
     printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
-    start_data_disk(provider);
     // The UFS log area exists from here on; the writer only runs with log=1.
     boot_log_tick(0);
     unsigned log = 0;

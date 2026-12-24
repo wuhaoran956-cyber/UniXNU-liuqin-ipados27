@@ -71,6 +71,15 @@ jobs:
           cp -R device/soc/sm8475 UniXNU-sm8475-common
           ls -la UniXNU-sm8475-common
 
+      - name: Check out UniXNU/AppleAuthStore (pinned f10880f)
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/AppleAuthStore
+          ref: f10880fd900804d4aa52cdf373f200eee9c682d4
+          path: apple-auth-store
+          persist-credentials: false
+
       - name: Check out UniXNU/UniXNU
         uses: actions/checkout@v4
         with:
@@ -161,6 +170,15 @@ jobs:
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
+
+      - name: Restore cached AppleAuthStore static deps (MbedTLS + apple-auth)
+        id: apple-auth-cache
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: liuqin-apple-auth-deps-v1-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py') }}
+          restore-keys: liuqin-apple-auth-deps-v1-
 
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
@@ -331,6 +349,8 @@ jobs:
         working-directory: UniXNU
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          LIUQIN_APPLE_AUTH_DIR: ${{ github.workspace }}/apple-auth-store
+          LIUQIN_APPLE_AUTH_CACHE: ${{ github.workspace }}/UniXNU/.cache/apple-auth-deps
         run: |
           EXTRA_ARGS=()
           CACHE_DIR="build/liuqin-runtime-cache"
@@ -369,6 +389,13 @@ jobs:
             fi
             ls -lh "$CACHE_DIR"
           fi
+
+      - name: Save AppleAuthStore static deps cache
+        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: liuqin-apple-auth-deps-v1-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py') }}
 
       - name: Save Turnip/Metal/AppSync runtime cache
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}

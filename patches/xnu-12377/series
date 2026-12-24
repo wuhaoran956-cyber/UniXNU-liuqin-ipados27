@@ -25,3 +25,7 @@ liuqin-platform-sleep-hook.patch
 liuqin-media-audio-session.patch
 liuqin-union-one-volume.patch
 liuqin-bindfs-stable-fsid-uuid.patch
+iokit-platform-serial-string.patch
+liuqin-apple-auth-store-merged.patch
+liuqin-csops-entitlements-teamid.patch
+liuqin-vm-apple-protect-decrypt-err.patch
