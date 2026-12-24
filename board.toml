@@ -226,7 +226,7 @@ kernel_args = [
   "gpu-addon=1",
   "appsync=1",
   "ci-mps=0",
-  "log=0",
+  "log=1",
   "build-tag=liuqin-best1",
   "usb=1",
   "adsp=2",
@@ -287,7 +287,8 @@ unique_chip_id = "required"
 
 [adt.root.string]
 # Matches Apple iPad17,3 (J820AP, iPad Pro 13-inch M5 Wi-Fi 256 GB) for Settings > General > About.
-# serial-number is intentionally omitted to avoid fabricating an Apple serial number.
+# This tablet's own serial, as reported by fastboot. Not an Apple serial.
+"serial-number" = "73fa2ca8"
 "model-number" = "MDYJ4"
 "region-info" = "LL/A"
 "regulatory-model-number" = "A3360"

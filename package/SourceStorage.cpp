@@ -287,8 +287,9 @@ static bool wait_for_disk_media(IOService *disk, unsigned timeout_ms)
     return false;
 }
 
-// Start NativeRamBlock before UFS so the 200 GiB persistent Data disk claims disk0
-// (libMobileGestalt reads TotalDiskCapacity from disk0). attachStore() runs later after UFS is up.
+// Start the persistent Data disk after UFS, matching the order that previously booted.
+// Starting NativeRamBlock before UFS left disk3 not ready on build 93.
+// About This iPad capacity may again show the root volume instead of the Data disk.
 static void start_data_disk(IOService *provider)
 {
     IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
@@ -339,7 +340,6 @@ extern "C" void native_source_storage_start(void)
     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
     IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
     if (!provider) panic("SourceStorage: platform root unavailable");
-    start_data_disk(provider);
     storageDriver = native_ufs_source_create();
     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
     const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
@@ -348,6 +348,7 @@ extern "C" void native_source_storage_start(void)
         panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
               native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
     printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
+    start_data_disk(provider);
     // The UFS log area exists from here on; the writer only runs with log=1.
     boot_log_tick(0);
     unsigned log = 0;
