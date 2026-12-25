@@ -99,7 +99,27 @@ def stage_apple_auth(
         )
         anisetted.chmod(anisetted.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-        # 3. Merge org.unixnu.anisetted.plist into existing xpc/launchd.plist from addon
+        # 2b. Build 4 KiB-signed unixnu-sapd (on-device Mescal/NAC daemon) and fetch verified fp-engines
+        sapd = bin_dir / "unixnu-sapd"
+        run(
+            sys.executable,
+            auth_dir / "sapd/scripts/build-sapd.py",
+            "--cache-dir", cache_dir / "unicorn-ios",
+            "--output", sapd,
+            "--pagesize", str(pagesize),
+            "--sign",
+        )
+        sapd.chmod(sapd.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        fp_engines_dir = bin_dir / "unixnu-fp-engines"
+        run(
+            sys.executable,
+            auth_dir / "sapd/scripts/fetch-fp-engines.py",
+            "--cache-dir", cache_dir / "fp-engines",
+            "--output", fp_engines_dir,
+        )
+
+        # 3. Merge org.unixnu.anisetted.plist and org.unixnu.sapd.plist into existing xpc/launchd.plist
         #    (preserves bluetooth overrides and iconservicesagent software-renderer env).
         addon_entries = read_addon(in_addon)
         if "xpc/launchd.plist" not in addon_entries:
@@ -110,6 +130,11 @@ def stage_apple_auth(
         merged.setdefault("LaunchDaemons", {})[
             "/System/Library/LaunchDaemons/org.unixnu.anisetted.plist"
         ] = daemon_job
+        sapd_plist_path = auth_dir / "sapd/org.unixnu.sapd.plist"
+        sapd_job = plistlib.loads(sapd_plist_path.read_bytes())
+        merged.setdefault("LaunchDaemons", {})[
+            "/System/Library/LaunchDaemons/org.unixnu.sapd.plist"
+        ] = sapd_job
 
         launchd_plist = xpc_dir / "launchd.plist"
         launchd_sig = xpc_dir / "launchd.plist.sig"
@@ -130,6 +155,7 @@ def stage_apple_auth(
         hashes = [
             cdhash_of(dylib),
             cdhash_of(anisetted),
+            cdhash_of(sapd),
             cdhash_of(launchd_plist, detached=launchd_sig),
         ]
 
@@ -162,7 +188,8 @@ def stage_apple_auth(
             "cdhashes": {
                 "libunixnu_apple_auth_store.dylib": hashes[0],
                 "unixnu-anisetted": hashes[1],
-                "xpc/launchd.plist": hashes[2],
+                "unixnu-sapd": hashes[2],
+                "xpc/launchd.plist": hashes[3],
             },
             "addon": str(out_addon),
             "trust_cache": str(out_trust),
