@@ -247,6 +247,8 @@ kernel_args = [
   "platform-sleep=1",
   "ir3-debug=noaliastex",
   "gpu-prime=0",
+  "jetsam-min-mb=192",
+  "charge-auth=1",
 ]
 
 [payload.runtime]
