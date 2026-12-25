@@ -118,6 +118,12 @@ def stage_apple_auth(
             "--cache-dir", cache_dir / "fp-engines",
             "--output", fp_engines_dir,
         )
+        run(
+            sys.executable,
+            auth_dir / "sapd/scripts/fetch-aoskit.py",
+            "--cache-dir", cache_dir / "aoskit",
+            "--output", fp_engines_dir,
+        )
 
         # 3. Merge org.unixnu.anisetted.plist and org.unixnu.sapd.plist into existing xpc/launchd.plist
         #    (preserves bluetooth overrides and iconservicesagent software-renderer env).
