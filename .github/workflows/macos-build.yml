@@ -71,12 +71,12 @@ jobs:
           cp -R device/soc/sm8475 UniXNU-sm8475-common
           ls -la UniXNU-sm8475-common
 
-      - name: Check out UniXNU/AppleAuthStore (pinned f10880f)
+      - name: Check out UniXNU/AppleAuthStore (pinned 6721554e)
         if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
         uses: actions/checkout@v4
         with:
           repository: UniXNU/AppleAuthStore
-          ref: f10880fd900804d4aa52cdf373f200eee9c682d4
+          ref: 6721554e9f47249c95f2895f1f7b8e636168aee5
           path: apple-auth-store
           persist-credentials: false
 
