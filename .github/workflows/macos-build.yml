@@ -187,8 +187,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: liuqin-apple-auth-deps-v1-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py') }}
-          restore-keys: liuqin-apple-auth-deps-v1-
+          key: liuqin-apple-auth-deps-v2-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py', 'apple-auth-store/sapd/scripts/build-sapd.py', 'apple-auth-store/sapd/scripts/fetch-fp-engines.py') }}
+          restore-keys: |
+            liuqin-apple-auth-deps-v2-
+            liuqin-apple-auth-deps-v1-
 
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
@@ -405,7 +407,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: liuqin-apple-auth-deps-v1-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py') }}
+          key: liuqin-apple-auth-deps-v2-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py', 'apple-auth-store/sapd/scripts/build-sapd.py', 'apple-auth-store/sapd/scripts/fetch-fp-engines.py') }}
 
       - name: Save Turnip/Metal/AppSync runtime cache
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
