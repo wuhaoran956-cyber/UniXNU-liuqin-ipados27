@@ -29,3 +29,4 @@ iokit-platform-serial-string.patch
 liuqin-apple-auth-store-merged.patch
 liuqin-csops-entitlements-teamid.patch
 liuqin-vm-apple-protect-decrypt-err.patch
+liuqin-jetsam-floor.patch
