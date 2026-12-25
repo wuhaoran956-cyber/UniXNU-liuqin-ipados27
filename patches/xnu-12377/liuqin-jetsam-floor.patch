@@ -1,0 +1,33 @@
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -3310,6 +3310,29 @@
+ 	}
+ #endif /* DEVELOPMENT || DEBUG */
+ 
++#if DEVELOPMENT || DEBUG
++	/*
++	 * liuqin: optional Jetsam memory-limit floor (jetsam-min-mb=<N>) so custom daemons
++	 * such as unixnu-sapd (6 MiB stock default) and Turnip/Metal extensions do not
++	 * crash-loop under per-process-limit Jetsam kills.
++	 */
++	{
++		static int32_t liuqin_jetsam_min_mb = -1;
++		if (liuqin_jetsam_min_mb < 0) {
++			uint32_t v = 0;
++			liuqin_jetsam_min_mb = PE_parse_boot_argn("jetsam-min-mb", &v, sizeof(v)) ? (int32_t)v : 0;
++		}
++		if (liuqin_jetsam_min_mb > 0) {
++			if (active_limit > 0 && active_limit < liuqin_jetsam_min_mb) {
++				active_limit = liuqin_jetsam_min_mb;
++			}
++			if (inactive_limit > 0 && inactive_limit < liuqin_jetsam_min_mb) {
++				inactive_limit = liuqin_jetsam_min_mb;
++			}
++		}
++	}
++#endif /* DEVELOPMENT || DEBUG */
++
+ 	/*
+ 	 * Work around a bug in JetsamProperties whereby processes may mistakenly receive
+ 	 * ActiveSoftMemoryLimit := -1 by forcing the default task limit to be fatal.
