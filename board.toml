@@ -202,6 +202,8 @@ kernel_args = [
   "offline-key-events=1",
   "aks=1",
   "aks-sls=3",
+  "aks-data-identity=2",
+  "aks-keybag=1",
   "offline-hid-input=1",
   "offline-hid-home=1",
   "touch=4",
@@ -216,8 +218,6 @@ kernel_args = [
   "gpu-power=9",
   "gpu-metal=1",
   "gpu-dcvs=1",
-  "gpu-dcvs-min=5",
-  "gpu-dcvs-boost-ms=1200",
   "thermal=1",
   "thermal-level=1",
   "fb-gpu=1",
@@ -289,8 +289,10 @@ unique_chip_id = "required"
 
 [adt.root.string]
 # Matches Apple iPad17,3 (J820AP, iPad Pro 13-inch M5 Wi-Fi 256 GB) for Settings > General > About.
-# This tablet's own serial, as reported by fastboot. Not an Apple serial.
-"serial-number" = "73fa2ca8"
+# Standard 10-char Apple-format serial + 17-char MLB (derived deterministically for liuqin 73fa2ca8)
+# so Apple MZBuy/App Store device validation does not reject a non-Apple 8-char fastboot serial.
+"serial-number" = "GQ973FA2CA"
+"mlb-serial-number" = "HPX244600QXLIUQ17"
 "model-number" = "MDYJ4"
 "region-info" = "LL/A"
 "regulatory-model-number" = "A3360"
