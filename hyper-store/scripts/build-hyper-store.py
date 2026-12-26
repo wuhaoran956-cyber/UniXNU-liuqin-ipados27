@@ -99,8 +99,28 @@ def write_cc_wrapper(path: Path, sdk: str, arch: str, min_ios: str, cxx: bool = 
     tool = "clang++" if cxx else "clang"
     clang_path = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--find", tool], text=True).strip()
     path.write_text(
-        f"#!/bin/sh\n"
-        f'exec "{clang_path}" -arch {arch} -isysroot "{sdk}" -miphoneos-version-min={min_ios} -Qunused-arguments "$@"\n',
+        "#!/bin/sh\n"
+        "set -e\n"
+        'out=""\n'
+        "skip_next=0\n"
+        'for arg in "$@"; do\n'
+        '    if [ "$skip_next" = "1" ]; then\n'
+        "        skip_next=0\n"
+        "        continue\n"
+        "    fi\n"
+        '    case "$arg" in\n'
+        "        -m64|-mcx16)\n"
+        "            continue\n"
+        "            ;;\n"
+        "        -arch)\n"
+        "            skip_next=1\n"
+        "            continue\n"
+        "            ;;\n"
+        "    esac\n"
+        "    escaped=$(printf '%s' \"$arg\" | sed \"s/'/'\\\\\\\\''/g\")\n"
+        '    out="$out \'$escaped\'"\n'
+        "done\n"
+        f'eval "exec \\"{clang_path}\\" -target {arch}-apple-ios{min_ios} -isysroot \\"{sdk}\\" -Qunused-arguments $out"\n',
         encoding="utf-8",
     )
     path.chmod(0o755)
@@ -140,12 +160,7 @@ def build_ipatool(root: Path, cache_dir: Path, sdk: str, out_bin: Path, pagesize
             "cmake", "-S", str(uc_src), "-B", str(uc_build), "-G", "Ninja",
             "-DCMAKE_SYSTEM_NAME=Darwin",
             "-DCMAKE_SYSTEM_PROCESSOR=arm64",
-            "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
-            "-DCMAKE_OSX_SYSROOT=" + sdk,
-            "-DCMAKE_OSX_ARCHITECTURES=arm64",
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
             "-DCMAKE_C_COMPILER=" + str(cc),
-            "-DCMAKE_CXX_COMPILER=" + str(cxx),
             "-DCMAKE_AR=" + ar,
             "-DCMAKE_RANLIB=" + ranlib,
             "-DCMAKE_BUILD_TYPE=Release",
@@ -154,12 +169,31 @@ def build_ipatool(root: Path, cache_dir: Path, sdk: str, out_bin: Path, pagesize
             "-DUNICORN_BUILD_TESTS=OFF",
             "-DUNICORN_INSTALL=OFF",
         ])
+        cfg_h = uc_build / "config-host.h"
+        if cfg_h.is_file():
+            cfg_txt = cfg_h.read_text(encoding="utf-8")
+            extra_defs = []
+            if "HOST_AARCH64" not in cfg_txt:
+                extra_defs.append("#define HOST_AARCH64 1")
+            if "CONFIG_INT128" not in cfg_txt:
+                extra_defs.append("#define CONFIG_INT128 1")
+            if extra_defs:
+                cfg_h.write_text(cfg_txt + "\n" + "\n".join(extra_defs) + "\n", encoding="utf-8")
         run(["cmake", "--build", str(uc_build), "--parallel", str(os.cpu_count() or 4)])
 
         uc_lib = uc_build / "libunicorn.a"
         if not uc_lib.is_file():
-            cands = sorted(uc_build.rglob("*.a"))
-            raise SystemExit(f"libunicorn.a not found in {uc_build}; found: {cands}")
+            parts = [
+                uc_build / "libunicorn-static.a",
+                uc_build / "libunicorn-common.a",
+                uc_build / "libaarch64-softmmu.a",
+            ]
+            missing_parts = [p for p in parts if not p.is_file()]
+            if missing_parts:
+                cands = sorted(uc_build.rglob("*.a"))
+                raise SystemExit(f"Unicorn archives missing ({missing_parts}); found: {cands}")
+            uc_lib = uc_build / "libunicorn_all.a"
+            run(["libtool", "-static", "-o", str(uc_lib), *(str(p) for p in parts)])
 
         go_env = os.environ.copy()
         go_env.update({
