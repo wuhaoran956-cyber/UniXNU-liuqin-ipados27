@@ -153,6 +153,35 @@ hook_ams_encode_params(id self, SEL _cmd)
     print(f"Patched {src} with liuqin buyParams release sanitizer", flush=True)
 
 
+def patch_compat_hyper_store_loader(auth_dir: Path) -> None:
+    """Load /usr/lib/libhakios-storeget.dylib inside AppStore so Get taps route
+    through installerd -> ipatool -> unfairplay -> libunixnu-ldid (4 KiB)."""
+    src = auth_dir / "compat/AppleAuthStoreCompat.mm"
+    text = src.read_text(encoding="utf-8")
+    marker = "libhakios-storeget.dylib"
+    if marker in text:
+        return
+    anchor = '\tif (!rw_store_hooks_complete_for_proc() || g_wants_vfx) {'
+    snippet = """	if (g_is_appstore && access("/var/hakios/disable-hyper-store", F_OK) != 0) {
+		void *hs_img = dlopen("/usr/lib/libhakios-storeget.dylib", RTLD_NOW | RTLD_LOCAL);
+		if (hs_img != NULL) {
+			void (*hs_install)(void) = (void (*)(void))dlsym(hs_img, "hakios_get_install");
+			if (hs_install != NULL) {
+				hs_install();
+				rw_log("unixnu_auth[AppStore]: loaded libhakios-storeget.dylib (hyper-store pipeline armed)\n");
+			}
+		} else {
+			rw_log("unixnu_auth[AppStore]: dlopen libhakios-storeget.dylib failed: %s\n", dlerror() ?: "unknown");
+		}
+	}
+""" + anchor
+    if anchor not in text:
+        raise SystemExit(f"patch_compat_hyper_store_loader: anchor not found in {src}")
+    text = text.replace(anchor, snippet, 1)
+    src.write_text(text, encoding="utf-8")
+    print(f"Patched {src} with hyper-store loader for AppStore", flush=True)
+
+
 def stage_apple_auth(
     tree: Path,
     auth_dir: Path,
@@ -175,6 +204,7 @@ def stage_apple_auth(
 
         # 1. Patch internal iPadOS 27 buyParams -> release 26.6.2, then build 4 KiB-signed dylib
         patch_compat_buyparams(auth_dir)
+        patch_compat_hyper_store_loader(auth_dir)
         run(
             sys.executable,
             auth_dir / "scripts/build-compat.py",
@@ -258,12 +288,59 @@ def stage_apple_auth(
             launchd_plist,
         )
 
+        # 3b. Build & stage ios-hyper App Store pipeline (libhakios-storeget + installerd + ipatool + unfairplay)
+        hyper_env = os.environ.get("LIUQIN_HYPER_STORE_DIR", "").strip()
+        hyper_dir = Path(hyper_env).resolve() if hyper_env else (Path(__file__).resolve().parents[1] / "hyper-store")
+        hyper_cdhashes: dict[str, str] = {}
+        if hyper_dir.is_dir() and (hyper_dir / "scripts/build-hyper-store.py").is_file():
+            hyper_cache = Path(
+                os.environ.get("LIUQIN_HYPER_STORE_CACHE", str(tree / ".cache/hyper-store-bins"))
+            ).resolve()
+            hyper_out = work / "hyper-store"
+            run(
+                sys.executable,
+                hyper_dir / "scripts/build-hyper-store.py",
+                "--output", hyper_out,
+                "--cache-dir", hyper_cache,
+                "--target", target,
+                "--pagesize", str(pagesize),
+            )
+            for src_lib in (hyper_out / "lib").glob("*.dylib"):
+                shutil.copy2(src_lib, compat_lib_dir / src_lib.name)
+            for src_bin in (hyper_out / "bin").iterdir():
+                if src_bin.is_file():
+                    dst_bin = bin_dir / src_bin.name
+                    shutil.copy2(src_bin, dst_bin)
+                    dst_bin.chmod(dst_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            inst_plist_path = hyper_dir / "installer/com.ioshyper.installerd.plist"
+            inst_job = plistlib.loads(inst_plist_path.read_bytes())
+            merged.setdefault("LaunchDaemons", {})[
+                "/System/Library/LaunchDaemons/com.ioshyper.installerd.plist"
+            ] = inst_job
+            launchd_plist.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_XML, sort_keys=False))
+            run("plutil", "-convert", "binary1", launchd_plist)
+            assert plistlib.loads(launchd_plist.read_bytes()) == merged
+            run(
+                "codesign", "--force", "--sign", "-",
+                "--pagesize", str(pagesize),
+                "--digest-algorithm", "sha256",
+                "--identifier", "org.unixnu.wifi.launchd-cache",
+                "--detached", launchd_sig,
+                launchd_plist,
+            )
+            hyper_report = json.loads((hyper_out / "report.json").read_text(encoding="utf-8"))
+            hyper_cdhashes = hyper_report.get("cdhashes", {})
+            print("Hyper-Store staged:", json.dumps(hyper_report), flush=True)
+        else:
+            print(f"NOTE: hyper-store dir not found ({hyper_dir}); skipping", flush=True)
+
         # 4. Collect CDHashes and append to owner-trust.bundle
         hashes = [
             cdhash_of(dylib),
             cdhash_of(anisetted),
             cdhash_of(sapd),
             cdhash_of(launchd_plist, detached=launchd_sig),
+            *hyper_cdhashes.values(),
         ]
 
         out_addon = out_dir / "apple-auth-addon.bin"
@@ -297,6 +374,7 @@ def stage_apple_auth(
                 "unixnu-anisetted": hashes[1],
                 "unixnu-sapd": hashes[2],
                 "xpc/launchd.plist": hashes[3],
+                **hyper_cdhashes,
             },
             "addon": str(out_addon),
             "trust_cache": str(out_trust),

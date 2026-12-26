@@ -140,6 +140,12 @@ jobs:
         with:
           python-version: "3.13"
 
+      - uses: actions/setup-go@v5
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        with:
+          go-version: "1.26.x"
+          cache: false
+
       - name: Install host tools
         run: |
           if [ "$(uname -m)" = x86_64 ]; then
@@ -148,7 +154,7 @@ jobs:
             echo "17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838  mm.tar.bz2" | shasum -a 256 -c -
             tar -xjf mm.tar.bz2 bin/micromamba
             export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/micromamba"
-            ./bin/micromamba create -y -p "$RUNNER_TEMP/host-tools" --override-channels -c conda-forge lld=20 llvm-tools=20 shaderc glslang spirv-tools dtc nasm bison unifdef
+            ./bin/micromamba create -y -p "$RUNNER_TEMP/host-tools" --override-channels -c conda-forge lld=20 llvm-tools=20 shaderc glslang spirv-tools dtc nasm bison unifdef cmake ninja
             curl --retry 3 -fLsS https://github.com/blacktop/ipsw/releases/download/v3.1.762/ipsw_3.1.762_macOS_x86_64.tar.gz -o ipsw.tar.gz
             echo "14ba21b87f3eb720dc6df42c02c40e85ab58c506053ea7a147215182c1d3d7c0  ipsw.tar.gz" | shasum -a 256 -c -
             tar -xzf ipsw.tar.gz -C "$RUNNER_TEMP/host-tools/bin" ipsw
@@ -169,10 +175,11 @@ jobs:
             done
             echo "$RUNNER_TEMP/host-tools/bin" >> "$GITHUB_PATH"
             export PATH="$RUNNER_TEMP/host-tools/bin:$PATH"
-            for tool in ipsw llvm-objcopy ld.lld mcopy glslc dtc bison nasm; do command -v "$tool"; done
+            for tool in ipsw llvm-objcopy ld.lld mcopy glslc dtc bison nasm cmake ninja go; do command -v "$tool"; done
+            go version
             exit 0
           fi
-          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw
+          brew install llvm lld mtools dtc nasm glslang bison shaderc spirv-tools blacktop/tap/ipsw cmake ninja
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
@@ -191,6 +198,16 @@ jobs:
           restore-keys: |
             liuqin-apple-auth-deps-v2-
             liuqin-apple-auth-deps-v1-
+
+      - name: Restore cached ios-hyper store binaries (ipatool + unfairplay)
+        id: hyper-store-cache
+        if: ${{ inputs.steps == 'full' || inputs.steps == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/.cache/hyper-store-bins
+          key: liuqin-hyper-store-v1-${{ hashFiles('device/hyper-store/patches/*', 'device/hyper-store/scripts/build-hyper-store.py') }}
+          restore-keys: |
+            liuqin-hyper-store-v1-
 
       - name: Restore cached Turnip/Metal/AppSync runtime
         id: runtime-cache
@@ -363,6 +380,8 @@ jobs:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           LIUQIN_APPLE_AUTH_DIR: ${{ github.workspace }}/apple-auth-store
           LIUQIN_APPLE_AUTH_CACHE: ${{ github.workspace }}/UniXNU/.cache/apple-auth-deps
+          LIUQIN_HYPER_STORE_DIR: ${{ github.workspace }}/device/hyper-store
+          LIUQIN_HYPER_STORE_CACHE: ${{ github.workspace }}/UniXNU/.cache/hyper-store-bins
         run: |
           EXTRA_ARGS=()
           CACHE_DIR="build/liuqin-runtime-cache"
@@ -408,6 +427,13 @@ jobs:
         with:
           path: UniXNU/.cache/apple-auth-deps
           key: liuqin-apple-auth-deps-v2-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py', 'apple-auth-store/sapd/scripts/build-sapd.py', 'apple-auth-store/sapd/scripts/fetch-fp-engines.py') }}
+
+      - name: Save ios-hyper store binaries cache
+        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.hyper-store-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: UniXNU/.cache/hyper-store-bins
+          key: liuqin-hyper-store-v1-${{ hashFiles('device/hyper-store/patches/*', 'device/hyper-store/scripts/build-hyper-store.py') }}
 
       - name: Save Turnip/Metal/AppSync runtime cache
         if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}

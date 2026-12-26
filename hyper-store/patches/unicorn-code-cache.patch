@@ -1,0 +1,14 @@
+A translation cache of 64 MB in place of 1 GB. On iOS the whole of it changes between writable and executable each time
+(ipatool's unicorn-ios.patch: mprotect), and Apple's sign-in code comes nowhere near filling it; a full one is emptied.
+The size is OneiOS's (akshaynexus/OneiOS b64d716, MIT), which sets it through uc_ctl in its own signer.
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -775,7 +775,7 @@
+  * Users running large scale system emulation may want to tweak their
+  * runtime setup via the tb-size control on the command line.
+  */
+-#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
++#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (64 * MiB)
+ #endif
+ 
+ #define DEFAULT_CODE_GEN_BUFFER_SIZE \

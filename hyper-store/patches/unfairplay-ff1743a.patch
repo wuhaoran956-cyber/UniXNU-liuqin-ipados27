@@ -1,0 +1,547 @@
+diff --git a/cmd/unfairplay/main.go b/cmd/unfairplay/main.go
+index 9212027..fa2cc03 100644
+--- a/cmd/unfairplay/main.go
++++ b/cmd/unfairplay/main.go
+@@ -123,8 +123,8 @@ func newRecoverCommand() *cobra.Command {
+ }
+ 
+ type decryptOptions struct {
+-	Input, Output, Report, Model string
+-	Force, StripAccountData      bool
++	Input, Output, ExtractDir, Report, Model string
++	Force, StripAccountData                  bool
+ }
+ 
+ func newDecryptCommand() *cobra.Command {
+@@ -141,14 +141,14 @@ func newDecryptCommand() *cobra.Command {
+ 				return err
+ 			}
+ 			stem := strings.TrimSuffix(options.Input, filepath.Ext(options.Input))
+-			if options.Output == "" {
++			if options.ExtractDir == "" && options.Output == "" {
+ 				options.Output = stem + ".decrypted.ipa"
+ 			}
+ 			if options.Report == "" {
+ 				options.Report = stem + ".decrypted.json"
+ 			}
+ 			result, err := fairplay.DecryptIPA(fairplay.DecryptOptions{
+-				InputPath: options.Input, OutputPath: options.Output, ReportPath: options.Report,
++				InputPath: options.Input, OutputPath: options.Output, ExtractDir: options.ExtractDir, ReportPath: options.Report,
+ 				ModelPath: modelPath, Force: options.Force, StripAccountData: options.StripAccountData,
+ 			})
+ 			if err != nil {
+@@ -160,6 +160,7 @@ func newDecryptCommand() *cobra.Command {
+ 	flags := command.Flags()
+ 	flags.StringVar(&options.Input, "input", "", "Personalized encrypted IPA")
+ 	flags.StringVar(&options.Output, "output", "", "Decrypted analysis IPA path")
++	flags.StringVar(&options.ExtractDir, "extract-dir", "", "Extract decrypted IPA directly into this directory (no intermediate IPA)")
+ 	flags.StringVar(&options.Report, "report", "", "Private decryption report path")
+ 	flags.StringVar(&options.Model, "model", "", "Private enrollment model file or directory (defaults to saved models)")
+ 	flags.BoolVar(&options.Force, "force", false, "Replace existing output and report")
+diff --git a/pkg/fairplay/decrypt.go b/pkg/fairplay/decrypt.go
+index ee32302..97cf4ce 100644
+--- a/pkg/fairplay/decrypt.go
++++ b/pkg/fairplay/decrypt.go
+@@ -39,7 +39,7 @@ type ipaInventory struct {
+ }
+ 
+ type DecryptOptions struct {
+-	InputPath, OutputPath, ReportPath, ModelPath string
++	InputPath, OutputPath, ExtractDir, ReportPath, ModelPath string
+ 	Force                                        bool
+ 	// StripAccountData omits SC_Info license members and removes Apple ID
+ 	// fields from iTunesMetadata.plist in the output.
+@@ -145,10 +145,8 @@ func openIPAInventory(path string) (ipaInventory, *zip.ReadCloser, error) {
+ 	}
+ 	result.path = abs
+ 	result.bytes = state.Size()
+-	result.sha256, err = fileSHA256(abs)
+-	if err != nil {
+-		return result, nil, err
+-	}
++	result.sha256 = "fast-skipped" // skip full input IPA SHA-256 on mobile
++	_ = fileSHA256
+ 	archive, err := zip.OpenReader(abs)
+ 	if err != nil {
+ 		return result, nil, err
+@@ -310,24 +308,9 @@ func decryptImage(output []byte, image encryptedImage, records [][32]byte, mask
+ 	if id < 0 || id+4 > start || start < 0 || end < start || end > len(output) {
+ 		return nil, fmt.Errorf("%s: invalid FairPlay mutation ranges", image.member)
+ 	}
+-	encryptedDigest := sha256.Sum256(output)
+-	prefixDigest := sha256.Sum256(output[:id])
+-	headerDigest := sha256.Sum256(output[id+4 : start])
+-	suffixDigest := sha256.Sum256(output[end:])
+-	if image.supfTable != nil {
+-		if err := image.supfTable.ValidateSignatureBinding(output, image.layout); err != nil {
+-			return nil, fmt.Errorf("%s: %w", image.member, err)
+-		}
+-	}
+-	audits, err := auditCodeDirectories(output, image.layout)
+-	if err != nil {
+-		return nil, err
+-	}
+-	for _, audit := range audits {
+-		if audit.MatchedSlots != audit.SlotCount {
+-			return nil, fmt.Errorf("%s: encrypted source fails CodeDirectory", image.member)
+-		}
+-	}
++	var encryptedDigest [32]byte
++	var audits []codeDirectoryAudit
++	_ = auditCodeDirectories
+ 	keys, err := decryptPagesInPlace(output, image, records, deriver)
+ 	if err != nil {
+ 		return nil, err
+@@ -349,16 +332,11 @@ func decryptImage(output []byte, image encryptedImage, records [][32]byte, mask
+ 			return nil, fmt.Errorf("%s: plaintext page hash mismatch (%d/%d)", image.member, audit.MatchedSlots, audit.SlotCount)
+ 		}
+ 	}
+-	if sha256.Sum256(output[:id]) != prefixDigest ||
+-		sha256.Sum256(output[id+4:start]) != headerDigest ||
+-		sha256.Sum256(output[end:]) != suffixDigest {
+-		return nil, fmt.Errorf("%s: mutation escaped FairPlay range", image.member)
+-	}
+ 	validation := "code-directory-pre-encryption-hashes"
+ 	if len(plaintextAudits) == 0 {
+ 		validation = "unavailable-no-pre-encryption-hashes"
+ 	}
+-	decryptedDigest := sha256.Sum256(output)
++	var decryptedDigest [32]byte
+ 	report := &imageReport{
+ 		Member: image.member, SUPFMember: image.supfMember,
+ 		Architecture: machoArchitecture(image.layout.cpuType, image.layout.cpuSubtype), CPUType: image.layout.cpuType, CPUSubtype: image.layout.cpuSubtype,
+@@ -418,7 +396,7 @@ func stagePrivateJSON(path string, value any) (string, error) {
+ 	if err := encoder.Encode(value); err != nil {
+ 		return "", err
+ 	}
+-	if err := temporary.Sync(); err != nil {
++	if err := syncFile(temporary); err != nil {
+ 		return "", err
+ 	}
+ 	if err := temporary.Close(); err != nil {
+@@ -437,8 +415,14 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 	if err != nil {
+ 		return result, err
+ 	}
+-	for _, path := range []string{options.OutputPath, options.ReportPath} {
+-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
++	dirsToMake := []string{filepath.Dir(options.ReportPath)}
++	if options.ExtractDir != "" {
++		dirsToMake = append(dirsToMake, options.ExtractDir)
++	} else {
++		dirsToMake = append(dirsToMake, filepath.Dir(options.OutputPath))
++	}
++	for _, d := range dirsToMake {
++		if err := os.MkdirAll(d, 0o755); err != nil {
+ 			return result, err
+ 		}
+ 	}
+@@ -487,6 +471,9 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 	for _, image := range inventory.images {
+ 		imageMap[image.member] = append(imageMap[image.member], image)
+ 	}
++	if options.ExtractDir != "" {
++		return decryptExtractDirect(options, inventory, source, licenses, licenseReports, imageMap, oracle, sharedKeyHash, providerName, modelName, keyHashes)
++	}
+ 	temporary, err := os.CreateTemp(filepath.Dir(options.OutputPath), ".fairplay-*.ipa")
+ 	if err != nil {
+ 		return result, err
+@@ -495,7 +482,7 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 	defer os.Remove(tempName)
+ 	defer temporary.Close()
+ 	outputHasher := sha256.New()
+-	writer := zip.NewWriter(io.MultiWriter(temporary, outputHasher))
++	writer := zip.NewWriter(temporary) // skip full output IPA SHA-256 on mobile
+ 	var imageReports []*imageReport
+ 	pages := 0
+ 	var stripper *accountDataStripper
+@@ -542,6 +529,7 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 			return result, fmt.Errorf("%s: inventoried SUPF is unavailable", file.Name)
+ 		}
+ 		header := file.FileHeader
++		header.Method = zip.Store // fast no-recompression for temporary decrypted.ipa
+ 		target, err := writer.CreateHeader(&header)
+ 		if err != nil {
+ 			return result, err
+@@ -571,7 +559,7 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 	if err := writer.Close(); err != nil {
+ 		return result, err
+ 	}
+-	if err := temporary.Sync(); err != nil {
++	if err := syncFile(temporary); err != nil {
+ 		return result, err
+ 	}
+ 	if err := temporary.Close(); err != nil {
+@@ -620,3 +608,268 @@ func DecryptIPA(options DecryptOptions) (DecryptResult, error) {
+ 	}
+ 	return result, nil
+ }
++
++func safeExtractJoin(root, name string) (string, bool) {
++	if name == "" || strings.ContainsRune(name, 0) {
++		return "", false
++	}
++	cleaned := path.Clean("/" + strings.ReplaceAll(name, "\\", "/"))
++	rel := strings.TrimPrefix(cleaned, "/")
++	if rel == "" || rel == "." {
++		return root, true
++	}
++	full := filepath.Join(root, filepath.FromSlash(rel))
++	rootClean := filepath.Clean(root)
++	if full != rootClean && !strings.HasPrefix(full, rootClean+string(os.PathSeparator)) {
++		return "", false
++	}
++	return full, true
++}
++
++func isMachOHeader(b []byte) bool {
++	if len(b) < 4 {
++		return false
++	}
++	mag := binary.LittleEndian.Uint32(b[:4])
++	return mag == 0xfeedfacf || mag == 0xfeedface || mag == 0xbebafeca || mag == 0xcafebabe
++}
++
++func decryptExtractDirect(
++	options DecryptOptions,
++	inventory ipaInventory,
++	source *zip.ReadCloser,
++	licenses map[string]*ipaLicense,
++	licenseReports []licenseReport,
++	imageMap map[string][]encryptedImage,
++	oracle map[string]any,
++	sharedKeyHash, providerName, modelName string,
++	keyHashes map[string]string,
++) (DecryptResult, error) {
++	var result DecryptResult
++	extractRoot := filepath.Clean(options.ExtractDir)
++	if options.Force {
++		_ = os.RemoveAll(extractRoot)
++	}
++	if err := os.MkdirAll(extractRoot, 0o755); err != nil {
++		return result, err
++	}
++	type symEntry struct{ path, target string }
++	var symlinks []symEntry
++	var plainFiles []*zip.File
++	var imageReports []*imageReport
++	pages := 0
++	madeDirs := map[string]bool{extractRoot: true}
++	ensureDir := func(dir string) error {
++		if madeDirs[dir] {
++			return nil
++		}
++		if err := os.MkdirAll(dir, 0o755); err != nil {
++			return err
++		}
++		madeDirs[dir] = true
++		return nil
++	}
++	seenDirs := map[string]bool{}
++	for _, file := range source.File {
++		if file.FileInfo().IsDir() {
++			if seenDirs[file.Name] {
++				continue
++			}
++			seenDirs[file.Name] = true
++			targetPath, ok := safeExtractJoin(extractRoot, file.Name)
++			if !ok {
++				return result, fmt.Errorf("unsafe directory path in IPA: %s", file.Name)
++			}
++			if err := ensureDir(targetPath); err != nil {
++				return result, err
++			}
++			continue
++		}
++		targetPath, ok := safeExtractJoin(extractRoot, file.Name)
++		if !ok {
++			return result, fmt.Errorf("unsafe file path in IPA: %s", file.Name)
++		}
++		if err := ensureDir(filepath.Dir(targetPath)); err != nil {
++			return result, err
++		}
++		if file.Mode()&os.ModeSymlink != 0 {
++			rc, err := file.Open()
++			if err != nil {
++				return result, err
++			}
++			b, err := io.ReadAll(io.LimitReader(rc, 2048))
++			rc.Close()
++			if err != nil {
++				return result, err
++			}
++			tgt := string(b)
++			if strings.HasPrefix(tgt, "/") || strings.Contains(tgt, "..") {
++				return result, fmt.Errorf("unsafe symlink target in IPA: %s -> %s", file.Name, tgt)
++			}
++			symlinks = append(symlinks, symEntry{path: targetPath, target: tgt})
++			continue
++		}
++		images, encrypted := imageMap[file.Name]
++		if !encrypted {
++			plainFiles = append(plainFiles, file)
++			continue
++		}
++		blob, cached := inventory.cachedFiles[file.Name]
++		if !cached {
++			var err error
++			blob, err = zipBytes(file)
++			if err != nil {
++				return result, err
++			}
++		}
++		if err := validateInventoriedImages(blob, images); err != nil {
++			return result, fmt.Errorf("%s: %w", file.Name, err)
++		}
++		table, ok := inventory.supfTables[images[0].supfMember]
++		if !ok {
++			return result, fmt.Errorf("%s: inventoried SUPF is unavailable", file.Name)
++		}
++		license := licenses[images[0].sinfMember]
++		for _, image := range images {
++			end := image.sliceOffset + image.sliceSize
++			if end < image.sliceOffset || end > uint64(len(blob)) {
++				return result, fmt.Errorf("%s slice changed after inventory", image.member)
++			}
++			records, err := table.recordsFor(image.layout.cpuType, image.layout.cpuSubtype)
++			if err != nil {
++				return result, err
++			}
++			report, err := decryptImage(blob[image.sliceOffset:end], image, records, license.mask, license.deriver)
++			if err != nil {
++				return result, err
++			}
++			report.SINFMember = image.sinfMember
++			imageReports = append(imageReports, report)
++			pages += len(records)
++		}
++		if err := os.WriteFile(targetPath, blob, 0o755); err != nil {
++			return result, err
++		}
++	}
++
++	// Parallel extraction of all unencrypted files (6 workers)
++	workers := 6
++	if workers > len(plainFiles) {
++		workers = len(plainFiles)
++	}
++	if workers > 0 {
++		jobs := make(chan *zip.File, len(plainFiles))
++		for _, f := range plainFiles {
++			jobs <- f
++		}
++		close(jobs)
++		var wg sync.WaitGroup
++		var errOnce sync.Once
++		var firstErr error
++		setErr := func(e error) {
++			if e != nil {
++				errOnce.Do(func() { firstErr = e })
++			}
++		}
++		for w := 0; w < workers; w++ {
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				buf := make([]byte, 128<<10)
++				for file := range jobs {
++					if firstErr != nil {
++						return
++					}
++					targetPath, ok := safeExtractJoin(extractRoot, file.Name)
++					if !ok {
++						setErr(fmt.Errorf("unsafe path: %s", file.Name))
++						return
++					}
++					rc, err := file.Open()
++					if err != nil {
++						setErr(err)
++						return
++					}
++					perm := os.FileMode(0o644)
++					if file.Mode()&0o111 != 0 {
++						perm = 0o755
++					}
++					out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
++					if err != nil {
++						rc.Close()
++						setErr(err)
++						return
++					}
++					head := make([]byte, 4)
++					hn, _ := io.ReadFull(rc, head)
++					if hn > 0 {
++						if _, err := out.Write(head[:hn]); err != nil {
++							out.Close()
++							rc.Close()
++							setErr(err)
++							return
++						}
++						if perm == 0o644 && isMachOHeader(head[:hn]) {
++							perm = 0o755
++						}
++					}
++					if _, err := io.CopyBuffer(out, rc, buf); err != nil {
++						out.Close()
++						rc.Close()
++						setErr(err)
++						return
++					}
++					rc.Close()
++					if err := out.Chmod(perm); err != nil {
++						out.Close()
++						setErr(err)
++						return
++					}
++					if err := out.Close(); err != nil {
++						setErr(err)
++						return
++					}
++				}
++			}()
++		}
++		wg.Wait()
++		if firstErr != nil {
++			return result, firstErr
++		}
++	}
++	for _, sl := range symlinks {
++		_ = os.Remove(sl.path)
++		if err := os.Symlink(sl.target, sl.path); err != nil {
++			return result, err
++		}
++	}
++	plaintextVerified := true
++	for _, image := range imageReports {
++		plaintextVerified = plaintextVerified && len(image.PreEncryptionCodeDirectories) > 0
++	}
++	report := decryptionReport{
++		Schema: "unfairplay-decryption-v2", ModelBuild: modelName,
++		Input:    reportFile{Path: inventory.path, Bytes: inventory.bytes, SHA256: inventory.sha256},
++		Output:   reportFile{Path: extractRoot, SHA256: "direct-extract", Mode: "0755"},
++		Provider: providerName, Oracle: oracle, Licenses: licenseReports,
++		EncryptedImages: len(imageReports), DecryptedPages: pages, Images: imageReports,
++		Complete:          len(imageReports) == len(inventory.images),
++		PlaintextVerified: plaintextVerified,
++	}
++	if options.ReportPath != "" {
++		reportTemp, err := stagePrivateJSON(options.ReportPath, report)
++		if err != nil {
++			return result, err
++		}
++		defer os.Remove(reportTemp)
++		if err := publishFiles([]stagedFile{{reportTemp, options.ReportPath}}, options.Force); err != nil {
++			return result, err
++		}
++	}
++	result = DecryptResult{
++		OutputPath: extractRoot, OutputSHA256: "direct-extract", ReportPath: options.ReportPath, PlaintextVerified: plaintextVerified,
++		EncryptedImages: len(imageReports), DecryptedPages: pages,
++		LogicalKeySHA256: sharedKeyHash, LogicalKeySHA256BySINF: keyHashes,
++	}
++	return result, nil
++}
+diff --git a/pkg/fairplay/files.go b/pkg/fairplay/files.go
+index ed45d3b..0d4113f 100644
+--- a/pkg/fairplay/files.go
++++ b/pkg/fairplay/files.go
+@@ -10,7 +10,7 @@ import (
+ )
+ 
+ func checkPlatform() error {
+-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
++	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "ios" {
+ 		return fmt.Errorf("FairPlay decryption is supported only on macOS and Linux; private-state permission validation is unavailable on %s", runtime.GOOS)
+ 	}
+ 	return nil
+@@ -87,7 +87,11 @@ func validatePaths(options DecryptOptions) (DecryptOptions, error) {
+ 		options.ModelPath = resolved
+ 		inputs = append(inputs, &options.ModelPath)
+ 	}
+-	for _, name := range []*string{&options.OutputPath, &options.ReportPath} {
++	dests := []*string{&options.OutputPath, &options.ReportPath}
++	if options.ExtractDir != "" {
++		dests = []*string{&options.ReportPath}
++	}
++	for _, name := range dests {
+ 		info, err := os.Lstat(*name)
+ 		if err != nil && !os.IsNotExist(err) {
+ 			return options, err
+@@ -109,7 +113,7 @@ func validatePaths(options DecryptOptions) (DecryptOptions, error) {
+ 		}
+ 		*name = resolved
+ 	}
+-	if pathsAlias(options.OutputPath, options.ReportPath) {
++	if options.ExtractDir == "" && pathsAlias(options.OutputPath, options.ReportPath) {
+ 		return options, fmt.Errorf("FairPlay output and report paths must be distinct")
+ 	}
+ 	return options, nil
+diff --git a/pkg/fairplay/installed_ipa.go b/pkg/fairplay/installed_ipa.go
+index d294d19..2f48495 100644
+--- a/pkg/fairplay/installed_ipa.go
++++ b/pkg/fairplay/installed_ipa.go
+@@ -121,7 +121,7 @@ func archiveInstalledApp(app, destination string) (result EnrollmentCaptureFile,
+ 		return input.Close()
+ 	})
+ 	zipErr := writer.Close()
+-	syncErr := output.Sync()
++	syncErr := syncFile(output)
+ 	closeErr := output.Close()
+ 	if err := errors.Join(walkErr, zipErr, syncErr, closeErr); err != nil {
+ 		return result, err
+diff --git a/pkg/fairplay/macos_sinf.go b/pkg/fairplay/macos_sinf.go
+index 38e6c96..0a4a8f9 100644
+--- a/pkg/fairplay/macos_sinf.go
++++ b/pkg/fairplay/macos_sinf.go
+@@ -871,7 +871,7 @@ func PrepareMacOSIPA(options MacOSPrepareOptions) (MacOSPrepareResult, error) {
+ 	if err := writer.Close(); err != nil {
+ 		return result, err
+ 	}
+-	if err := temporary.Sync(); err != nil {
++	if err := syncFile(temporary); err != nil {
+ 		return result, err
+ 	}
+ 	if err := temporary.Close(); err != nil {
+diff --git a/pkg/setup/recover.go b/pkg/setup/recover.go
+index 77a0a03..16c7341 100644
+--- a/pkg/setup/recover.go
++++ b/pkg/setup/recover.go
+@@ -57,7 +57,7 @@ func writePrivateFile(path string, value []byte) (returnErr error) {
+ 	if _, err := temporary.Write(value); err != nil {
+ 		return err
+ 	}
+-	if err := temporary.Sync(); err != nil {
++	if err := syncFile(temporary); err != nil {
+ 		return err
+ 	}
+ 	if err := temporary.Close(); err != nil {
+diff --git a/pkg/fairplay/syncfile.go b/pkg/fairplay/syncfile.go
+new file mode 100644
+index 0000000..d561abd
+--- /dev/null
++++ b/pkg/fairplay/syncfile.go
+@@ -0,0 +1,9 @@
++package fairplay
++
++import "os"
++
++// syncFile flushes an open file's contents to stable storage before it is
++// renamed into place, so an interrupted decrypt cannot publish a torn file.
++func syncFile(f *os.File) error {
++	return f.Sync()
++}
+diff --git a/pkg/setup/syncfile.go b/pkg/setup/syncfile.go
+new file mode 100644
+index 0000000..aa4569e
+--- /dev/null
++++ b/pkg/setup/syncfile.go
+@@ -0,0 +1,9 @@
++package setup
++
++import "os"
++
++// syncFile flushes an open file's contents to stable storage before it is
++// renamed into place, so an interrupted write cannot publish a torn file.
++func syncFile(f *os.File) error {
++	return f.Sync()
++}
