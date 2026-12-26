@@ -156,6 +156,11 @@ def build_ipatool(root: Path, cache_dir: Path, sdk: str, out_bin: Path, pagesize
         ])
         run(["cmake", "--build", str(uc_build), "--parallel", str(os.cpu_count() or 4)])
 
+        uc_lib = uc_build / "libunicorn.a"
+        if not uc_lib.is_file():
+            cands = sorted(uc_build.rglob("*.a"))
+            raise SystemExit(f"libunicorn.a not found in {uc_build}; found: {cands}")
+
         go_env = os.environ.copy()
         go_env.update({
             "CGO_ENABLED": "1",
@@ -164,7 +169,7 @@ def build_ipatool(root: Path, cache_dir: Path, sdk: str, out_bin: Path, pagesize
             "GOTOOLCHAIN": "auto",
             "CC": str(cc),
             "CXX": str(cxx),
-            "CGO_LDFLAGS": f"-Wl,-force_load,{uc_build / 'libunicorn.a'} -Wl,-export_dynamic",
+            "CGO_LDFLAGS": f"-Wl,-force_load,{uc_lib} -Wl,-export_dynamic",
         })
         run([
             "go", "build", "-trimpath",
@@ -269,6 +274,7 @@ def build_installerd(root: Path, sdk: str, target: str, out_bin: Path, pagesize:
             str(src),
             *(str(t) for t in extra_tbds),
             "-framework", "Foundation",
+            "-framework", "CoreFoundation",
             "-lz",
             "-o", str(out_bin),
         ])
@@ -299,6 +305,7 @@ def build_storeget_dylib(root: Path, sdk: str, target: str, out_dylib: Path, pag
         "-framework", "Foundation",
         "-framework", "UIKit",
         "-framework", "CoreGraphics",
+        "-framework", "QuartzCore",
         "-framework", "UniformTypeIdentifiers",
         "-lobjc",
         "-o", str(out_dylib),
