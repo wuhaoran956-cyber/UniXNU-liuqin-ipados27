@@ -138,7 +138,9 @@ def build_ipatool(root: Path, cache_dir: Path, sdk: str, out_bin: Path, pagesize
         uc_build = w / "uc-build"
         run([
             "cmake", "-S", str(uc_src), "-B", str(uc_build), "-G", "Ninja",
-            "-DCMAKE_SYSTEM_NAME=iOS",
+            "-DCMAKE_SYSTEM_NAME=Darwin",
+            "-DCMAKE_SYSTEM_PROCESSOR=arm64",
+            "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
             "-DCMAKE_OSX_SYSROOT=" + sdk,
             "-DCMAKE_OSX_ARCHITECTURES=arm64",
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",

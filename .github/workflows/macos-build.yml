@@ -405,38 +405,53 @@ jobs:
             --unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-0x84750A0B0C0D0001}" \
             --data-ramdisk build/liuqin-data.dbr \
             "${EXTRA_ARGS[@]}"
-          if [ "${{ steps.runtime-cache.outputs.cache-hit }}" != "true" ]; then
-            RT_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/runtime"
+
+      - name: Snapshot Turnip/Metal/AppSync runtime for caching
+        id: cache-snap
+        if: ${{ always() && (inputs.steps == 'full' || inputs.steps == '') }}
+        working-directory: UniXNU
+        run: |
+          CACHE_DIR="build/liuqin-runtime-cache"
+          TREE_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/tree"
+          RT_DIR="out/liuqin/ipados-27.0.1-24A446/liuqin_ipados27/runtime"
+          if [ "${{ steps.runtime-cache.outputs.cache-hit }}" != "true" ] && [ -f "$RT_DIR/gpuaddon.bin" ]; then
             mkdir -p "$CACHE_DIR"
             cp "$RT_DIR/gpuaddon.bin" "$CACHE_DIR/gpuaddon.bin"
             if [ -f "$RT_DIR/appsync-owner-trust.bundle" ]; then
               cp "$RT_DIR/appsync-owner-trust.bundle" "$CACHE_DIR/owner-trust.bundle"
-            else
+            elif [ -f "$RT_DIR/owner-trust.bundle" ]; then
               cp "$RT_DIR/owner-trust.bundle" "$CACHE_DIR/owner-trust.bundle"
             fi
             if [ -d "$TREE_DIR/.cache/appsync-signer" ]; then
               rm -rf "$CACHE_DIR/appsync-signer"
               cp -R "$TREE_DIR/.cache/appsync-signer" "$CACHE_DIR/appsync-signer"
             fi
+            echo "has_runtime=true" >> "$GITHUB_OUTPUT"
             ls -lh "$CACHE_DIR"
+          fi
+          if [ "${{ steps.apple-auth-cache.outputs.cache-hit }}" != "true" ] && [ -d ".cache/apple-auth-deps" ] && [ -n "$(ls -A .cache/apple-auth-deps 2>/dev/null)" ]; then
+            echo "has_auth=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "${{ steps.hyper-store-cache.outputs.cache-hit }}" != "true" ] && [ -d ".cache/hyper-store-bins" ] && [ -n "$(ls -A .cache/hyper-store-bins 2>/dev/null)" ]; then
+            echo "has_hyper=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save AppleAuthStore static deps cache
-        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        if: ${{ always() && steps.cache-snap.outputs.has_auth == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: UniXNU/.cache/apple-auth-deps
           key: liuqin-apple-auth-deps-v2-${{ hashFiles('apple-auth-store/anisetted/apple-auth-store-v1-md.patch', 'apple-auth-store/scripts/build-anisetted.py', 'apple-auth-store/sapd/scripts/build-sapd.py', 'apple-auth-store/sapd/scripts/fetch-fp-engines.py') }}
 
       - name: Save ios-hyper store binaries cache
-        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.hyper-store-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        if: ${{ always() && steps.cache-snap.outputs.has_hyper == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: UniXNU/.cache/hyper-store-bins
           key: liuqin-hyper-store-v1-${{ hashFiles('device/hyper-store/patches/*', 'device/hyper-store/scripts/build-hyper-store.py') }}
 
       - name: Save Turnip/Metal/AppSync runtime cache
-        if: ${{ (inputs.steps == 'full' || inputs.steps == '') && steps.runtime-cache.outputs.cache-hit != 'true' && steps.payload.outcome == 'success' }}
+        if: ${{ always() && steps.cache-snap.outputs.has_runtime == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |

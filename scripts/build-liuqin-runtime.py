@@ -161,20 +161,23 @@ def patch_compat_hyper_store_loader(auth_dir: Path) -> None:
     marker = "libhakios-storeget.dylib"
     if marker in text:
         return
-    anchor = '\tif (!rw_store_hooks_complete_for_proc() || g_wants_vfx) {'
-    snippet = """	if (g_is_appstore && access("/var/hakios/disable-hyper-store", F_OK) != 0) {
-		void *hs_img = dlopen("/usr/lib/libhakios-storeget.dylib", RTLD_NOW | RTLD_LOCAL);
-		if (hs_img != NULL) {
-			void (*hs_install)(void) = (void (*)(void))dlsym(hs_img, "hakios_get_install");
-			if (hs_install != NULL) {
-				hs_install();
-				rw_log("unixnu_auth[AppStore]: loaded libhakios-storeget.dylib (hyper-store pipeline armed)\n");
-			}
-		} else {
-			rw_log("unixnu_auth[AppStore]: dlopen libhakios-storeget.dylib failed: %s\n", dlerror() ?: "unknown");
-		}
-	}
-""" + anchor
+    anchor = "\tif (!rw_store_hooks_complete_for_proc() || g_wants_vfx) {"
+    snippet = (
+        '\tif (g_is_appstore && access("/var/hakios/disable-hyper-store", F_OK) != 0) {\n'
+        '\t\tvoid *hs_img = dlopen("/usr/lib/libhakios-storeget.dylib", RTLD_NOW | RTLD_LOCAL);\n'
+        '\t\tif (hs_img != NULL) {\n'
+        '\t\t\tvoid (*hs_install)(void) = (void (*)(void))dlsym(hs_img, "hakios_get_install");\n'
+        '\t\t\tif (hs_install != NULL) {\n'
+        '\t\t\t\ths_install();\n'
+        '\t\t\t\trw_log("unixnu_auth[AppStore]: loaded libhakios-storeget.dylib (hyper-store pipeline armed)\\n");\n'
+        '\t\t\t}\n'
+        '\t\t} else {\n'
+        '\t\t\tconst char *hs_err = dlerror();\n'
+        '\t\t\trw_log("unixnu_auth[AppStore]: dlopen libhakios-storeget.dylib failed: %s\\n", hs_err != NULL ? hs_err : "unknown");\n'
+        '\t\t}\n'
+        '\t}\n'
+        + anchor
+    )
     if anchor not in text:
         raise SystemExit(f"patch_compat_hyper_store_loader: anchor not found in {src}")
     text = text.replace(anchor, snippet, 1)
