@@ -53,6 +53,106 @@ def read_addon(path: Path) -> dict[str, tuple[int, bytes]]:
     return entries
 
 
+def patch_compat_buyparams(auth_dir: Path) -> None:
+    """Rewrite internal iPadOS 27.0.1 (24A446 / iPad17,3 / OSBuildType=internal)
+    buyProduct parameters in appstored to release iPadOS 26.6.2 (23G90 / iPad16,5)
+    so Apple MZBuy does not reject the internal build with HTTP 500."""
+    src = auth_dir / "compat/AppleAuthStoreCompat.mm"
+    text = src.read_text(encoding="utf-8")
+    marker = "rw_liuqin_sanitize_buyparams"
+    if marker in text:
+        return
+
+    anchor_fn = "static id (*orig_ams_encode_purchase)(id, SEL);"
+    helper_code = """static id (*orig_ams_encode_purchase)(id, SEL);
+static id (*orig_ams_encode_params)(id, SEL);
+
+static void
+rw_liuqin_sanitize_buyparams(id info)
+{
+\tif (!g_is_appstored || info == nil) {
+\t\treturn;
+\t}
+\t@try {
+\t\tSEL bpSel = sel_registerName("buyParams");
+\t\tif (![info respondsToSelector:bpSel]) {
+\t\t\treturn;
+\t\t}
+\t\tid bp = ((id (*)(id, SEL))objc_msgSend)(info, bpSel);
+\t\tif (bp == nil) {
+\t\t\treturn;
+\t\t}
+\t\tSEL setParamSel = sel_registerName("setParameter:forKey:");
+\t\tSEL setPropSel = sel_registerName("setProperty:forKey:");
+\t\tSEL setter = [bp respondsToSelector:setParamSel] ? setParamSel
+\t\t    : ([bp respondsToSelector:setPropSel] ? setPropSel : NULL);
+\t\tif (setter == NULL) {
+\t\t\treturn;
+\t\t}
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, @"26.6.2", @"osVersion");
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, @"23G90", @"osBuildNumber");
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, @"23G90", @"mtOsBuildNumber");
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, @"iPad16,5", @"hardwareModel");
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, @"iPad16,5", @"mtHardwareModel");
+\t\t((void (*)(id, SEL, id, id))objc_msgSend)(bp, setter, nil, @"OSBuildType");
+\t\trw_log("unixnu_auth[%s]: sanitized internal buyParams (os=26.6.2 build=23G90 model=iPad16,5)\\n", g_proc);
+\t} @catch (NSException *ex) {
+\t\t(void)ex;
+\t}
+}
+
+static id
+hook_ams_encode_params(id self, SEL _cmd)
+{
+\tid res = orig_ams_encode_params != NULL ? orig_ams_encode_params(self, _cmd) : nil;
+\tif (!g_is_appstored || ![res isKindOfClass:[NSDictionary class]]) {
+\t\treturn res;
+\t}
+\t@try {
+\t\tNSMutableDictionary *m = [(NSDictionary *)res mutableCopy];
+\t\tBOOL changed = NO;
+\t\tif (m[@"OSBuildType"] != nil) { [m removeObjectForKey:@"OSBuildType"]; changed = YES; }
+\t\tif ([m[@"osVersion"] isKindOfClass:[NSString class]] && [(NSString *)m[@"osVersion"] hasPrefix:@"27."]) {
+\t\t\tm[@"osVersion"] = @"26.6.2"; changed = YES;
+\t\t}
+\t\tif ([m[@"osBuildNumber"] isKindOfClass:[NSString class]] && [(NSString *)m[@"osBuildNumber"] hasPrefix:@"24A"]) {
+\t\t\tm[@"osBuildNumber"] = @"23G90"; changed = YES;
+\t\t}
+\t\tif ([m[@"mtOsBuildNumber"] isKindOfClass:[NSString class]] && [(NSString *)m[@"mtOsBuildNumber"] hasPrefix:@"24A"]) {
+\t\t\tm[@"mtOsBuildNumber"] = @"23G90"; changed = YES;
+\t\t}
+\t\tif ([m[@"hardwareModel"] isKindOfClass:[NSString class]] && [(NSString *)m[@"hardwareModel"] isEqualToString:@"iPad17,3"]) {
+\t\t\tm[@"hardwareModel"] = @"iPad16,5"; changed = YES;
+\t\t}
+\t\tif ([m[@"mtHardwareModel"] isKindOfClass:[NSString class]] && [(NSString *)m[@"mtHardwareModel"] isEqualToString:@"iPad17,3"]) {
+\t\t\tm[@"mtHardwareModel"] = @"iPad16,5"; changed = YES;
+\t\t}
+\t\tif (changed) {
+\t\t\trw_log("unixnu_auth[%s]: sanitized encodeParameters dict (os=26.6.2 build=23G90 model=iPad16,5)\\n", g_proc);
+\t\t\treturn m;
+\t\t}
+\t} @catch (NSException *ex) {
+\t\t(void)ex;
+\t}
+\treturn res;
+}"""
+
+    anchor_call = '\t\tSEL bpSel = sel_registerName("buyParams");\n\t\tif ([info respondsToSelector:bpSel]) {\n\t\t\thas_bp = (((id (*)(id, SEL))objc_msgSend)(info, bpSel) != nil) ? 1 : 0;\n\t\t}'
+    call_repl = anchor_call + "\n\t\trw_liuqin_sanitize_buyparams(info);"
+
+    anchor_hook = '\t\tcnt += rw_hook_method("AMSPurchaseRequestEncoder", "encodeRequest", false, (IMP)hook_ams_encode_purchase, (IMP *)&orig_ams_encode_purchase) ? 1 : 0;'
+    hook_repl = anchor_hook + '\n\t\tcnt += rw_hook_method("AMSPurchaseRequestEncoder", "encodeParameters", false, (IMP)hook_ams_encode_params, (IMP *)&orig_ams_encode_params) ? 1 : 0;'
+
+    for label, anc in [("fn", anchor_fn), ("call", anchor_call), ("hook", anchor_hook)]:
+        if anc not in text:
+            raise SystemExit(f"patch_compat_buyparams: anchor {label} not found in {src}")
+    text = text.replace(anchor_fn, helper_code, 1)
+    text = text.replace(anchor_call, call_repl, 1)
+    text = text.replace(anchor_hook, hook_repl, 1)
+    src.write_text(text, encoding="utf-8")
+    print(f"Patched {src} with liuqin buyParams release sanitizer", flush=True)
+
+
 def stage_apple_auth(
     tree: Path,
     auth_dir: Path,
@@ -73,7 +173,8 @@ def stage_apple_auth(
         bin_dir.mkdir(parents=True, exist_ok=True)
         xpc_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. Build 4 KiB-signed libunixnu_apple_auth_store.dylib
+        # 1. Patch internal iPadOS 27 buyParams -> release 26.6.2, then build 4 KiB-signed dylib
+        patch_compat_buyparams(auth_dir)
         run(
             sys.executable,
             auth_dir / "scripts/build-compat.py",
